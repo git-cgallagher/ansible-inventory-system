@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+- **Release automation: only a commit that passed CI on `main` is released.** `release.yml` now
+  runs after `CI` succeeds on a push to `main` (a merge) instead of on the push itself, and on
+  demand from `main`. Its new `gate` job (`.github/ci/ci-green.sh`, a read-only token, no secret)
+  fixes the one commit to release (the CI run's commit, or `main`'s head for a manual run),
+  requires it on `main`, and requires every status check that `main`'s ruleset requires to have
+  passed in that commit's push run. The release job then builds, tags and releases exactly that
+  commit. A tag `v<version>` without a release now fails the run instead of being built from the
+  tag's tree (every tag up to v0.4.1 has its release). CI's `collection` job runs the gate's
+  offline tests (`.github/ci/ci-green-test.sh`). Nothing else changes: no new version, and the
+  collection, server and UI are untouched.
+
 ## 0.4.1 — 2026-11-06
 
 Small follow-ups to 0.4.0 (issues #43 in part, #47, #49, #50). No migrations, no API or
