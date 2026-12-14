@@ -378,11 +378,13 @@ The API form is `GET /api/v1/tree?subtree=all.commercial.prod.dc1&as=all.commerc
 - The copy carries the variable declarations its values use; importing them changes nothing
   when they already match.
 
-A subtree export keeps the chain from `all` down to the subtree, so the file still starts at
-`all`, but those parents carry only their kind: importing it never overwrites the values of
-the parents in the destination. Add `--ancestor-vars` (`ancestor_vars=true`) for a file that
-stands on its own (the parents' own values included), for example to load one datacenter into
-an empty test server.
+A subtree export keeps the chain from `all` down to the subtree. Each parent retains its kind.
+The export marks a parent's `inventory_name` with `inventory_name_on_create: true` so it can
+name a missing parent while preserving the name of an existing one. Add `--ancestor-vars`
+(`ancestor_vars=true`) to include the parents' own values, for example to load one datacenter
+into an empty test server. Saved subtree files without the creation-only marker still treat a listed
+name as an explicit update. Before applying such a file over a renamed parent, mark the
+parent name as creation-only or remove it.
 
 ### The web UI
 
@@ -1166,18 +1168,24 @@ and token hashes, so store it as carefully as the database.
 #### Tree exports (logical backups, GitOps)
 
 `ais export-tree > tree.yml` (or `GET /api/v1/tree?format=yaml` with a viewer token) writes
-the whole tree in the import format: every node with its kind and own values, every variable
+the whole tree in the import format: every node with its kind, metadata and own values, every variable
 declaration, and the tags. Loading it into an empty server with `ais import tree.yml` gives the
 same inventory: every host resolves to the same values. The output is stable (keys and nodes in
 a fixed order), so it diffs cleanly in Git, and a review of that diff is a review of the tree.
 The revision it was taken at goes to stderr (`X-AIS-Revision` over HTTP), not into the file,
 so an unchanged tree exports to the same bytes.
 
-It complements `pg_dump`, it doesn't replace it. A tree export has no history (revisions,
-snapshots, audit log), no users or tokens, and no node `meta`. Variable declarations and tags
-are not versioned, so an export at an old revision carries today's declarations and today's
-tag names. Importing is additive: an import never deletes a node or a value that the file
-doesn't have.
+It complements `pg_dump`. A tree export covers inventory data and omits history (revisions,
+snapshots, audit log), users and tokens. Variable declarations and tags are not versioned, so an
+export at an old revision carries today's declarations and today's tag names.
+
+Node entries can carry a `meta` object and an `inventory_name`. A node's `host_meta` map
+associates metadata with the host names in its `hosts` map, so `hosts` still holds ordinary
+host variables. Explicit fields update a live node with the matching kind. Use
+`inventory_name: null` or `meta: {}` to clear the respective fields. Omitted fields keep their
+stored values, including when importing an older export. Importing never deletes omitted
+nodes or variables. The name and metadata on a node
+row also appear in exports of revisions where that row was live.
 
 At 100,000 hosts the whole-tree export takes about 3 s as JSON and 5 s as YAML (17 MB);
 one datacenter about 0.1 s (`docs/scale.md`).
@@ -1220,7 +1228,6 @@ As of 0.4.1:
 - **No published container image.** Build from a tagged checkout.
 - **No profile nesting.** A profile can't include another one; attach both to the node.
 - **No profiles on hosts.** Attach to the host's group, or set the host's own values.
-- **Tree exports leave out node `meta`.** The import format has no place for it.
 - **No user-management page.** Use the CLI or `/api/v1/users`.
 - **Writes slow down with size.** About 3.3 s each at 100,000 hosts.
 - **Render cost isn't capped.** A deliberately huge template (`{{ 'a' * 10**9 }}`) from any

@@ -110,6 +110,34 @@ def _history(editor, path: str, **params) -> list[tuple[str, str]]:
     return [(r["action"], r["target_id"]) for r in rows]
 
 
+def test_restore_leaves_a_recreated_ancestor_name_and_metadata_untouched(editor, seeded):
+    def upload(parent):
+        tree = {"all": {"children": {"example-tools": {"kind": "group", **parent}}}}
+        return editor.post("/api/v1/import", json={"tree": tree}, if_match=current_rev(editor))
+
+    path = "all.example-tools"
+    initial = upload({
+        "inventory_name": "old_tools", "meta": {"source": "old"},
+        "children": {"leaf": {"kind": "group", "meta": {"asset_id": "0007"}}},
+    })
+    assert initial.status_code == 201
+    original = initial.json()["revision"]
+    deleted = editor.delete(
+        f"/api/v1/nodes/{_id(editor, path)}", params={"recursive": True}, if_match=original
+    )
+    assert deleted.status_code == 200
+    now = upload({"inventory_name": "new_tools", "meta": {"source": "new"}})
+    assert now.status_code == 201
+    restored = editor.post(
+        "/api/v1/nodes/restore", json={"path": path + ".leaf", "revision": original},
+        if_match=now.json()["revision"],
+    )
+    assert restored.status_code == 201, restored.text
+    ancestor = editor.get(f"/api/v1/nodes/{path}").json()
+    assert ancestor["inventory_name"] == "new_tools" and ancestor["meta"] == {"source": "new"}
+    assert editor.get(f"/api/v1/nodes/{path}.leaf").json()["meta"] == {"asset_id": "0007"}
+
+
 def test_restore_brings_back_a_deep_subtree_with_its_history(editor, session, built):  # noqa: F811
     """Depth 8, every merge strategy, tags, meta; resolved vars, plugin export, audit
     history and snapshots all continue across the delete and the restore."""

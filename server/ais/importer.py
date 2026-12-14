@@ -21,10 +21,14 @@ Format::
                       vars: {...}
                       hosts:
                         web01: {ansible_host: 10.0.0.1}
+                      host_meta:
+                        web01: {asset_id: "0001"}
 """
 
 from __future__ import annotations
 
+import copy
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -34,6 +38,7 @@ from typing import Any
 import yaml
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from ais import schema
 from ais.audit import current_change
@@ -238,16 +243,18 @@ class ImportResult:
     # revert reads them back from the rows, the audit row needs no ``before`` for them).
     profiles_changed: list[str] = field(default_factory=list)
     attachments_changed: int = 0
+    node_fields_before: dict[str, Any] = field(default_factory=dict)
 
     @property
     def changed(self) -> bool:
         return bool(
-            self.nodes_created or self.variables_set or self.definitions_changed or self.tags_changed or self.profiles_changed or self.attachments_changed
+            self.nodes_created or self.variables_set or self.definitions_changed or self.tags_changed
+            or self.profiles_changed or self.attachments_changed or self.node_fields_before
         )
 
     def summary(self) -> dict[str, Any]:
         """The counts ``POST /import``, ``ais import`` and the audit row report."""
-        return {
+        out = {
             "nodes_created": self.nodes_created,
             "variables_set": self.variables_set,
             "definitions": self.definitions_changed,
@@ -255,11 +262,16 @@ class ImportResult:
             "profiles": self.profiles_changed,
             "attachments": self.attachments_changed,
         }
+        if self.node_fields_before:
+            out["nodes_updated"] = sorted(self.node_fields_before)
+        return out
 
     def before(self) -> dict[str, Any]:
-        """The ``import`` audit row's ``before``: the changed definitions and tags as they
-        were (``ais.revert`` needs it; nodes and values are temporal rows already)."""
-        return {"definitions": self.definitions_before, "tags": self.tags_before}
+        """The non-temporal fields the import changed, for a later revert."""
+        out = {"definitions": self.definitions_before, "tags": self.tags_before}
+        if self.node_fields_before:
+            out["nodes"] = self.node_fields_before
+        return out
 
 
 def definition_doc(d: VariableDefinition | None) -> dict[str, Any] | None:
@@ -291,11 +303,15 @@ def import_tree_report(
     message: str | None = None,
     rev: Revision | None = None,
     profile_values: bool = True,
+    update_existing_node_fields: bool = True,
 ) -> ImportResult:
     """Import ``data`` under one new revision (or under ``rev``, which a revert passes so
     that its restores share its one revision; the counts are then this import's own).
     Additive: creates missing nodes and sets the given variables, definitions and tag
     memberships; never deletes, moves or re-kinds anything, and never removes a tag member.
+    Explicit inventory names and metadata replace the stored fields unless a name is
+    marked as a creation default for a subtree ancestor. A restore disables
+    updates to existing node fields so the exported ancestor chain stays structural.
 
     Profiles: a missing profile is created; an existing one gets the given ``description``
     and the given variables set (additive: a key the file leaves out stays). A node's
@@ -305,6 +321,11 @@ def import_tree_report(
     subtree, the way the export's ancestors are structure only."""
     if not isinstance(data, dict) or "all" not in data:
         raise ImportError_("top-level 'all' is required")
+    root_spec = data["all"]
+    if not isinstance(root_spec, dict):
+        raise ImportError_("top-level 'all' must be an object")
+    if root_spec.get("kind", NodeKind.all.value) != NodeKind.all.value:
+        raise ImportError_("the root 'all' must have kind 'all'")
     nodes_before = variables_before = 0
     if rev is None:
         rev = Revision(actor=actor, source="import", message=message or "bulk import", change=current_change())
@@ -339,7 +360,8 @@ def import_tree_report(
 
     changed_profiles = _import_profiles(session, data.get("profiles"), rev, converge=profile_values)
     root = get_or_create_node(session, None, "all", NodeKind.all, rev)
-    attachments = _import_node(session, root, data["all"], rev)
+    node_fields_before: dict[str, Any] = {}
+    attachments = _import_node(session, root, root_spec, rev, node_fields_before, update_existing_node_fields)
     session.flush()
     tags_before: dict[str, Any] = {}
     changed_tags = _import_tags(session, data.get("tags"), tags_before)
@@ -358,6 +380,7 @@ def import_tree_report(
         tags_before={k: tags_before[k] for k in sorted(changed_tags)},
         profiles_changed=sorted(changed_profiles),
         attachments_changed=attachments,
+        node_fields_before=node_fields_before,
     )
 
 
@@ -483,7 +506,57 @@ def _set_profiles(session: Session, node: Node, spec: dict[str, Any], rev: Revis
     return int(before != after)
 
 
-def _import_node(session: Session, root: Node, spec: dict[str, Any], rev: Revision) -> int:
+def _set_imported_fields(
+    node: Node, spec: dict[str, Any], rev: Revision, before: dict[str, Any], update_existing: bool
+) -> None:
+    exists = node.created_rev != rev.id
+    if not update_existing and exists:
+        return
+    if "inventory_name" not in spec and "meta" not in spec:
+        return
+    inventory_name = spec.get("inventory_name", node.inventory_name)
+    prior_meta = node.meta or {}
+    meta = spec.get("meta", prior_meta)
+    if inventory_name is not None and not isinstance(inventory_name, str):
+        raise ImportError_(f"{node.path}: 'inventory_name' must be a string or null")
+    name_on_create = spec.get("inventory_name_on_create", False)
+    if not isinstance(name_on_create, bool):
+        raise ImportError_(f"{node.path}: 'inventory_name_on_create' must be a boolean")
+    if name_on_create and exists:
+        inventory_name = node.inventory_name
+    if node.kind is NodeKind.host and inventory_name:
+        raise ImportError_(f"{node.path}: hosts have no inventory_name")
+    if not isinstance(meta, dict):
+        raise ImportError_(f"{node.path}: 'meta' must be an object")
+    meta_changed = False
+    if "meta" in spec:
+        try:
+            meta_changed = metadata_json(meta) != metadata_json(prior_meta)
+        except (TypeError, ValueError) as exc:
+            raise ImportError_(f"{node.path}: 'meta' must contain JSON values") from exc
+    if inventory_name == node.inventory_name and not meta_changed:
+        return
+    if exists:
+        before.setdefault(node.path, {"inventory_name": node.inventory_name, "meta": copy.deepcopy(prior_meta)})
+    node.inventory_name = inventory_name
+    if meta_changed:
+        replace_node_meta(node, meta)
+
+
+def metadata_json(meta: dict[str, Any]) -> str:
+    """Compare JSON types and values independently of object key order."""
+    return json.dumps(meta, sort_keys=True, allow_nan=False)
+
+
+def replace_node_meta(node: Node, meta: dict[str, Any]) -> None:
+    node.meta = copy.deepcopy(meta)
+    flag_modified(node, "meta")  # JSON numbers and booleans can compare equal in Python.
+
+
+def _import_node(
+    session: Session, root: Node, spec: dict[str, Any], rev: Revision,
+    node_fields_before: dict[str, Any], update_existing_node_fields: bool,
+) -> int:
     """Walk the tree depth first with an explicit stack, in the same order the recursive
     version used (a node's vars, then each child subtree in order, then its hosts), so
     depth is bounded by ``check_position`` and never by Python's recursion limit."""
@@ -495,15 +568,26 @@ def _import_node(session: Session, root: Node, spec: dict[str, Any], rev: Revisi
     while stack:
         step, node, item = stack.pop()
         if step == "hosts":
-            for host_name, host_vars in (item.get("hosts") or {}).items():
+            hosts = item.get("hosts") or {}
+            host_meta = item.get("host_meta", {})
+            if not isinstance(host_meta, dict):
+                raise ImportError_(f"{node.path}: 'host_meta' must be an object keyed by host name")
+            if not isinstance(hosts, dict) or host_meta.keys() - hosts.keys():
+                raise ImportError_(f"{node.path}: 'host_meta' must refer to hosts in the same node")
+            for host_name, host_vars in hosts.items():
                 host = get_or_create_node(session, node, host_name, NodeKind.host, rev)
                 set_variables(session, host, host_vars or {}, rev)
+                if host_name in host_meta:
+                    _set_imported_fields(
+                        host, {"meta": host_meta[host_name]}, rev, node_fields_before, update_existing_node_fields
+                    )
             continue
         if step == "child":
             name, child_spec = item
             kind = infer_kind(node.depth + 1, child_spec.get("kind"))
-            node = get_or_create_node(session, node, name, kind, rev, child_spec.get("inventory_name"))
+            node = get_or_create_node(session, node, name, kind, rev)
             item = child_spec
+        _set_imported_fields(node, item, rev, node_fields_before, update_existing_node_fields)
         set_variables(session, node, item.get("vars") or {}, rev)
         attachments += _set_profiles(session, node, item, rev)
         stack.append(("hosts", node, item))

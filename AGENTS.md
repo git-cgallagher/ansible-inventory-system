@@ -130,15 +130,16 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   `ais export-tree`) emits exactly the importer's format: kinds (always, for non-host nodes:
   a `group` under `all` would re-import as a business), **own** values from
   `snap.vars_by_node` (never `_emitted`: the fold would double on re-import; only `append`
-  shows it), declarations and tags. Importing an export reproduces the plugin export
+  shows it), metadata (`meta` on nodes and `host_meta` beside `hosts`), declarations and tags.
+  Importing an export reproduces the plugin export
   (`build_export`, ids aside) and every host's resolved vars, and re-importing it into the
   same tree is a no-op (`tests/test_tree_export.py`: empty database, delete + restore at a past
   revision, clone with `as`). Anything new the tree can hold that changes the export (a
   column, a node attribute) must be exportable *and* importable, or be listed as left out in
-  the guide (node `meta` is, today). A subtree's ancestors are structure only unless
-  `ancestor_vars`: a restore must not roll the parents back. `ais.restore.restore_subtree`
+  the guide. A subtree's ancestor names are creation defaults. Ancestor values are
+  omitted unless `ancestor_vars`: a restore must not roll the parents back. `ais.restore.restore_subtree`
   (`POST /nodes/restore`, `ais restore`) is exactly `export_tree(session, R, path)` then
-  `import_tree_report` in-process, plus `meta` (which the format leaves out) and the id map.
+  `import_tree_report` in-process with existing node fields kept, plus the id map.
 - **The CLI writes like the API.** `ais import` (`cli._import`) takes `lock_for_write`, checks the
   export, drops a no-op (no revision) and records one `import` audit row (`tests/test_cli.py`). A
   new CLI write command does the same.
@@ -465,7 +466,7 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `import_tree_report` returns an `ImportResult` (counts, `tags_changed`, `changed`, `summary()`;
   `tags:` = name → description + member paths, additive, after the tree; `tag_name_error` is
   shared with `PUT /tags`, and so is `tag_conflict_error` (over `hierarchy_groups`, computed
-  once per import); `before()` = the changed definitions and tags as they were, which the
+  once per import); `before()` = the changed stable node fields, definitions and tags as they were, which the
   `import` audit row records as its `before` for revert; `definition_doc`/`tag_doc` are the
   shapes the API and audit rows use); `POST /import` rolls back a
   no-op (200, `changed: false`, no revision, no audit row) and a `dry_run` (no `If-Match` needed).
@@ -691,9 +692,8 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   deleted subtree's memberships back; a hard tag delete loses them). An empty tag is not exported.
 - **A same-inventory clone with hosts is always refused** (host names are unique: `check_export`
   409s on the duplicate), and a cloned node keeps its `inventory_name` (a group-name collision).
-  Hence `hosts=false` and the guide's "edit the file" advice. The importer also never updates
-  `inventory_name` (or `kind`) on an existing node, so editing that in an export and
-  re-importing is a silent no-op.
+  Hence `hosts=false` and the guide's "edit the file" advice. The importer applies explicit
+  `inventory_name` and metadata changes and refuses existing-node kind mismatches.
 - **Deleting a `Tag` with `session.delete` on its `TagMember` rows first warns** ("expected to
   delete 1 row(s); 0 were matched"): the FK cascade removed them already. Bulk
   `delete(TagMember)` then `session.delete(tag)`.
@@ -791,5 +791,3 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   that builds but cannot start fails there.
 - Out of phase 4's scope: RBAC beyond admin/editor/viewer. Backups: `pg_dump` plus the logical
   tree export (`ais export-tree`); there is no scheduled backup job.
-- Tree export leaves out node `meta` (the import format has nowhere to put it, hosts least of
-  all), and import never updates `inventory_name` on an existing node.
