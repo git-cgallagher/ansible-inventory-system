@@ -245,6 +245,33 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   (issue #43). It relies on tier 1 (name equal to `q`, ignoring case) coming first with the
   whole `limit`, so never reorder `nodesearch`'s tiers or cap a tier below `limit`;
   `test_exact_name_first_however_many_partial_matches` guards it.
+- **The map loads one level per request** (`GET /nodes/{ref}/map`, `ais.nodemap`; page 25, cap 200),
+  never the node list; `e2e/z-map.spec.ts` checks it. `MapView` caches pages by **path**; every
+  write (`onStructure`, `onValues`) bumps `wanted`, which re-reads all open pages and swaps them in
+  one go, so no cached id is patched. A child beyond the loaded page (deep link) is appended to its
+  parent's list and not counted in `loaded`, the offset of "show more".
+- **"Add group_vars" (`BulkVars`) is a `POST /import`** of the node's spine with each ancestor's real
+  `kind` (an import infers a missing kind from the depth and refuses a mismatch). It must send
+  `If-Match` on the dry run too: an import would re-create a node deleted in between. Its one
+  audit row is an `import`, so `GET /audit?node=&key=` does not list it.
+- **Suggestions are a help, never a gate.** `Suggest.tsx` (text box or area; nothing is picked unless
+  highlighted, so Enter and Tab keep their meaning) + `varSuggest.ts` (`completeVars` = top-level YAML
+  lines only). Data: `varsearch.keys_in_use` / `values_in_use`, which count stored contributions
+  with SQL and resolve nothing. Group JSON values by `cast(…, Text)`, then `canonical`. A failed lookup
+  suggests nothing. A list must not open over a finished block (it would cover the buttons).
+- **The tree lists groups before hosts** (sorted in `Tree.tsx`; `/children` is by name). The arrow
+  stops its `dblclick`, or two quick clicks on it would toggle a third time. A group's `Contents` is
+  a page of `/map`, not `/children`.
+- **Themes** (`web/src/theme.ts`, `#/settings`) are four colors. A user's choice is `user_account.look`
+  (migration 0010, `PUT /auth/me/look`, audited as `user.look`; account data, so no revision, no
+  `If-Match` and nothing for `revert`), sent by `web/src/look.ts` 0.4 s after the last change.
+  `localStorage['ais.look']` is only the copy that paints the first frame and the login page;
+  `/auth/me` replaces it, with the default when the account has none. The server checks the shape,
+  not the theme name, so adding or removing a theme is a UI change only. `derive`
+  adjusts each to be readable per mode and `applyLook` sets CSS variables on `<html>`. The default
+  theme sets none: `styles.css` is its source, and `DEFAULT_COLORS`/`SOFT` must match it. Style
+  groups and hosts with `--c-group`/`--c-host` only. `e2e/settings.spec.ts` checks every theme's
+  contrast and color-blind separation, so a new theme needs no other test.
 - **Node detail reads through `POST /render {path, template: false}`**, also for hosts, so the
   page shows exactly what a mock host at that path would get. (Renders write nothing.) Own vars
   are the provenance entries whose `path` is the node's **and that have no `profile`** (a
@@ -381,7 +408,7 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `snapshot_pass`, `0006` = `revision.change` / `audit_log.change` + `ix_audit_revision`, `0007` =
   `ix_nodevar_key_live (key, deleted_rev)` + `audit_log.key` (backfilled) + `ix_audit_key`, `0008` =
 `pg_trgm` + `ix_node_name_trgm`/`ix_node_path_trgm` (GIN, PostgreSQL only, migration-only like
-`path_ltree`; the drift test skips them by name)). On SQLite
+`path_ltree`; the drift test skips them by name), `0009` = profiles, `0010` = `user_account.look`). On SQLite
   `init_db` migrates with `PRAGMA foreign_keys=OFF` and runs `PRAGMA foreign_key_check` before
   turning them back on. `server/alembic.ini` is for hand use only.
 - `server/ais/audit.py` — `RequestIdMiddleware` (`X-Request-ID` in/out, `X-AIS-Source` →
@@ -403,6 +430,9 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   answer is short; `%`/`_` escaped). Live filter `deleted_rev IS NULL` without a revision (the
   partial indexes' predicate), `_live_at` with one. Tests: `tests/test_nodesearch.py`; timings
   and plans: `docs/scale.md` "Node lookup".
+- `server/ais/nodemap.py` — `node_map(session, node, offset=, limit=)`: the Map page's counts, from
+  one recursive walk over `parent_id` (its index prefix is `uq_node_parent_name_live`). Tests:
+  `tests/test_nodemap.py`. UI side: `web/src/mapLayout.ts` (pure layout), `views/MapView.tsx`.
 - `server/ais/resolver.py` — `fold`, `load_snapshot(revision, subtree, paths=, keys=)` (revision-aware
   for nodes and vars; subtree and paths filter in SQL, the subtree through `path_ltree` on
   PostgreSQL), `load_chain(revision, host=|path=)` (just the ancestor chain, which is all
@@ -471,6 +501,11 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   no-op (200, `changed: false`, no revision, no audit row) and a `dry_run` (no `If-Match` needed).
 - `collection/.../plugins/inventory/db.py` — the plugin (`fetch_export` does the ETag
   revalidation; `etag_store` option). Accepts `inventory.yml` / `ais.yml` file names.
+- `inventory/plugin.py` — the inventory script for `ansible -i plugin.py`. Standard library only
+  (it must run where neither the collection nor Ansible is importable), so it repeats db.py's
+  small fetch/ETag code on purpose; same URL parameters in the same order = same store file. A
+  change to `db.py`'s options, `_fetch`, store format or `_populate` goes into both.
+  `tests/test_inventory_script.py` compares the two (`--list`, `--list --export`) per option.
 - `collection/.../plugins/module_utils/client.py` — `Client` (token/url from options or
   `AIS_TOKEN`/`AIS_URL`, `change` from the option or `AIS_CHANGE` sent as `X-AIS-Change` on every
   request (the option is in the shared `api` fragment, so a group `module_defaults` works for info
@@ -605,6 +640,10 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   tag is only valid for the same parameters; the plugin's store is keyed per URL.
 - `~/.cache/ais/export-*.json` (the plugin's ETag store) holds a full inventory copy per
   source on the controller. `AIS_ETAG_STORE=""` disables it (tests use a tmp dir).
+- **An inventory script's group with none of `hosts`/`vars`/`children` becomes a host** of that
+  name (ansible-core's `script` plugin), so `inventory/plugin.py` always emits all three keys. The
+  script also needs its executable bit (`git update-index --chmod=+x inventory/plugin.py` if a copy
+  lost it); without it Ansible tries to read the Python source as INI.
 - **A failed inventory load is a warning in Ansible, and the playbook exits 0 on no hosts**
   (server down, bad token, `revision: 999` → 404, a file name `verify_file` rejects). The
   consumer fix is `any_unparsed_is_failed = True` under **`[inventory]`**; under `[defaults]`

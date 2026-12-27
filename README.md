@@ -179,9 +179,21 @@ npm run dev                            # or: hot reload on :5173, API proxied to
 - **Sign in** with a local account (`ais user create … --role editor` prompts for the
   password). A single sign-on button appears when `AIS_OIDC_*` is configured (unverified, like
   the OIDC stub itself).
-- **Tree**: loads one level at a time and works from the keyboard (arrows, Home/End, Enter).
+- **Tree**: works like a file manager. Click a group to select it; click its arrow or double-click
+  it to open or close it. The page of a group lists its contents (child groups, then hosts) to
+  click through, under a path that leads back up. It loads one level at a time and works from the
+  keyboard (arrows, Home/End, Enter).
   A node shows the variables set on it and, greyed, everything it inherits with the node that
   wins (or, for merge/append variables, every node that contributes).
+- **Map**: the same inventory as a picture, one column per level. Click a group to open the next
+  level, click it again to close it (groups are blue, hosts orange); each group shows how many hosts are below it and how many
+  variables it sets. The selected node's page is below the map, so groups, `group_vars` and
+  variables are added there. It asks for one level at a time, 25 children per page, so it works
+  at any tree size. "Start the map at …" draws only one branch; `#/map?path=…` links to a node.
+- **Settings**: light, dark or the system's choice, ready-made themes, and your own colors for the
+  top bar, buttons, groups and hosts. A theme is one line of four hex colors to copy to someone
+  else. Saved with your account, so it follows you to other
+  browsers.
 - **Variable editor** (editor role): JSON or YAML per key, with the merge-strategy badge and
   description from `/variables`. Saves carry `If-Match` with the revision on screen; if someone
   else wrote first, the page says so, reloads the values and keeps your text to re-apply.
@@ -193,6 +205,10 @@ npm run dev                            # or: hot reload on :5173, API proxied to
   ask the server for a few nodes per pause in typing (`GET /api/v1/nodes?q=`), so they stay
   small at any tree size; links like `#/render?host=web01` or
   `#/diff?host=web01&from=3&to=7` work without a lookup.
+- **Add group_vars** (`host_vars` on a host; editor role): paste a whole YAML block onto a node.
+  It shows how many hosts it changes, then sets every key in one revision, all or nothing; keys
+  you leave out stay. Names and values already in use are suggested as you type, here and in the
+  variable editor. "Add child" takes such a block too, for a group that starts with variables.
 - **Structure** (editor role): add a child, move or rename a node with its subtree, delete a
   subtree (the dialog shows how many nodes and hosts go and confirms that count), from the node
   page. Saving or removing a value, a move and a delete first show how many hosts it changes
@@ -350,6 +366,21 @@ all go unnoticed (the plugin warns on each such run). The plugin's own ETag stor
 revalidates and never serves a copy when the server is down. Details: section 8 of
 [the getting-started guide](docs/getting-started.md).
 
+### Without the collection: `ansible -i plugin.py`
+
+`inventory/plugin.py` is an executable inventory script. It gives Ansible the same groups,
+hosts and variables as the `db` plugin, and is one file that needs only Python 3.8+:
+
+```bash
+chmod +x inventory/plugin.py            # Ansible runs it only when it is executable
+export AIS_URL=http://127.0.0.1:8000    # and AIS_TOKEN
+ansible -i inventory/plugin.py tier_prod -m ping
+ansible-playbook -i inventory/plugin.py site.yml
+```
+
+`plugin.py --help` lists its other settings, all environment variables. `any_unparsed_is_failed`
+(above) matters here too.
+
 ### PostgreSQL (compose)
 
 ```bash
@@ -368,9 +399,9 @@ port for a TLS proxy); see section 3 of the getting-started guide.
 |---|---|---|
 | Export / render | `GET /api/v1/export` (ETag, `If-None-Match` → 304), `POST /api/v1/render` (`host` or mock `path`, `overrides`, `facts`, `revision`) | viewer |
 | Tree export | `GET /api/v1/tree?subtree=&revision=&as=&ancestor_vars=&hosts=&format=json\|yaml`: the import format (`POST /import`'s `tree`); ETag, `X-AIS-Revision` | viewer |
-| Variable search | `GET /api/v1/vars?key=&value=&subtree=&revision=&limit=&offset=`: the nodes that set the key themselves (own `value`; `effective` = the fold each emits for merge/append keys; `above_subtree` for the subtree's ancestors). `GET /api/v1/vars/hosts?…` (same parameters): each host's resolved value with `from` (and `sources` for a fold), `total`/`with_key`/`without_key` and the `values` distribution over the whole scope. `value` is JSON (`550.90` a number, `"550.90"` a string; text that is not JSON is a plain string); hosts match the whole resolved value. `GET /api/v1/vars/lint`: undeclared keys that look like typos of known ones (`keys` with `did_you_mean`, `declared`, `nodes`, `paths`) | viewer |
+| Variable search | `GET /api/v1/vars?key=&value=&subtree=&revision=&limit=&offset=`: the nodes that set the key themselves (own `value`; `effective` = the fold each emits for merge/append keys; `above_subtree` for the subtree's ancestors). `GET /api/v1/vars/keys` and `/vars/values?key=` (names in use or declared, and the distinct values nodes and profiles set for a name, most used first: the UI's suggestions). `GET /api/v1/vars/hosts?…` (same parameters): each host's resolved value with `from` (and `sources` for a fold), `total`/`with_key`/`without_key` and the `values` distribution over the whole scope. `value` is JSON (`550.90` a number, `"550.90"` a string; text that is not JSON is a plain string); hosts match the whole resolved value. `GET /api/v1/vars/lint`: undeclared keys that look like typos of known ones (`keys` with `did_you_mean`, `declared`, `nodes`, `paths`) | viewer |
 | Node lookup | `GET /api/v1/nodes?q=<text>[&kind=host&kind=…][&subtree=][&revision=][&limit=20]`: at most `limit` (1–100, default 20) live nodes whose name or path contains `q`, ignoring case, ranked exact name, name prefix, path prefix, name substring, path substring (path order within each). Any of `q`, `kind`, `limit` selects this bounded lookup; without them the route lists every node as before | viewer |
-| Reads | `GET /api/v1/nodes[?subtree=&revision=]` (every node, unbounded), `/nodes/{id-or-path}`, `/nodes/{id}/children`, `/nodes/{id}/vars/{key}`, `/variables[/{name}]`, `/revisions[?change=&before=&limit=]` | viewer |
+| Reads | `GET /api/v1/nodes[?subtree=&revision=]` (every node, unbounded), `/nodes/{id-or-path}`, `/nodes/{id}/children`, `/nodes/{id-or-path}/map[?offset=&limit=]` (the node and a page of its children, groups first, `limit` 1–200, default 50, each with `counts`: `children`, `groups` and `hosts` below, own `vars` and `profiles`), `/nodes/{id}/vars/{key}`, `/variables[/{name}]`, `/revisions[?change=&before=&limit=]` | viewer |
 | Snapshots | `GET /api/v1/hosts/{name}/snapshots` (the revisions where the host changed), `/hosts/{name}/snapshots/{revision}` (its state at any revision; `stored_revision` says which stored row it came from, null when computed on demand), `GET /api/v1/diff?host=&from=&to=`, `GET /api/v1/snapshots/status` | viewer |
 | Profiles | `GET /api/v1/profiles` (name, description, keys, attached count), `GET /profiles/{name}?revision=` (values and `attached` `[{path, kind, position}]`) (viewer); `PUT /profiles/{name}` (`description`, `vars` = the complete set; kept when omitted), `PUT/DELETE /profiles/{name}/vars/{key}`, `DELETE /profiles/{name}` (409 while attached unless `?detach=true`), `PUT /nodes/{id}/profiles` (`profiles` = the node's ordered list), `PUT/DELETE /nodes/{id}/profiles/{name}` (attach, optional `position`; detach) (editor, `If-Match`, `dry_run`) | viewer / editor |
 | Tags | `GET /api/v1/tags[/{name}]` (viewer); `PUT /tags/{name}` (`description`, `members` = node paths), `DELETE /tags/{name}` (editor, `If-Match`) | viewer / editor |
@@ -378,7 +409,7 @@ port for a TLS proxy); see section 3 of the getting-started guide.
 | Writes (`If-Match`) | `POST /api/v1/nodes`, `PATCH /nodes/{id}`, `DELETE /nodes/{id}` (a node with descendants needs `?recursive=true` or `?expect_count=<subtree size>`, else 409 with the counts), `POST /nodes/restore` (`path`, `revision`, `dry_run`; 201), `POST /nodes/{id}/move`, `PUT/DELETE /nodes/{id}/vars/{key}`, `PUT/DELETE /variables/{name}`, `PUT/DELETE /tags/{name}`, the profile routes, `POST /import` (a no-op answers 200 `changed: false`). Writes that store values answer `warnings` + `warnings_total` (undeclared keys that look like typos); with `AIS_STRICT_KEYS=true` a new undeclared key is a 422 `undeclared key` (restore and revert excepted) | editor |
 | Dry run (any write) | `?dry_run=true` on every write route above (and on tags); `"dry_run": true` in the body of `POST /import`, `/nodes/restore` and the revert routes. Runs the write and every check it runs, rolls back, answers 200 with the write's body (ids it would allocate `null`), `dry_run: true`, `revision` = the base revision, and `impact`: `total`, `vars_changed`, `added`, `removed`, `regrouped`, `moved`, `hosts` (by path, with `added`/`removed`/`changed` keys, `joined`/`left` groups, `moved_from`), `groups` (`joined`/`left` counts), `groups_total`, `limit` (200), `truncated`. Refuses exactly what the write refuses. No `If-Match` needed; one that is sent must be current (409) | editor |
 | Audit | `GET /api/v1/audit?actor=&action=&target_type=&target_id=&revision=&request_id=&change=&since=&until=&limit=&before=`; `node=<id or path>[&key=]` = that node's (and its variables') rows under every id it had (across moves, renames and restores); `key=` alone = that variable's set/unset rows on every node and its definition's rows; `subtree=` = rows whose recorded path (as written then) is at or below it | editor |
-| Auth | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST/GET/DELETE /tokens`; `GET/POST/PATCH /users` | any / admin |
+| Auth | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `PUT /auth/me/look` (your own UI theme), `POST/GET/DELETE /tokens`; `GET/POST/PATCH /users` | any / admin |
 | Open | `GET /healthz` (`status`, `version`, `oidc`), `GET /` + `/assets/…` (the built web UI, static files only) | none |
 
 Requests may send `X-Request-ID` (echoed, stored on audit rows), `X-AIS-Source: module|ui`
@@ -405,7 +436,8 @@ The web UI has a Playwright smoke test (sign in, keyboard tree, inherited values
 that hits and recovers from a 409, render, diff, audit, a deep link; then add, move and delete
 a node with the key history surviving the move, a schema-checked definition, a tag, a token; deleting a
 group confirms its node and host counts; reverting a change; searching a variable from the tree, the
-Variables page and a node page, by value, and its history by key) against a throwaway
+Variables page and a node page, by value, and its history by key; the map by click and keyboard,
+with a group, a `group_vars` block and a host added from it) against a throwaway
 server on the seed tree; CI runs it in the `web` job:
 
 ```bash
@@ -440,6 +472,7 @@ and how to rerun them (`bench/generate.py`, `bench/benchmark.py`).
 | `server/ais/` | FastAPI app (`api*.py`), models, Alembic `migrations/`, resolver (fold/export/resolve), `tree.py` (tree export in the import format), `restore.py`, `revert.py` (revert engine), `render.py`, `snapshots.py`, `auth.py`/`oidc.py`/`locking.py`, importer, CLI |
 | `server/tests/` | fold property tests, export, tree export round trips, auth, writes/locking, render, snapshots, plugin ETag, Ansible parity |
 | `collection/ansible_collections/git_cgallagher/inventory/` | inventory plugin `db`, modules `node`/`host`/`variable`/`variable_definition`/`node_move`/`import`/`revert`/`node_info`/`render_info`, `module_utils/client.py`, unit tests (`tests/unit`), integration targets |
+| `inventory/plugin.py` | executable inventory script for `ansible -i plugin.py` (standard library only) |
 | `web/` | React + TypeScript UI (Vite; builds into `server/ais/static`), Playwright smoke in `e2e/` |
 | `examples/` | `seed.yml` tree, `inventory.yml`, `ansible.cfg` |
 | `docs/getting-started.md` | the long walk: concepts, deployment, design, operations |

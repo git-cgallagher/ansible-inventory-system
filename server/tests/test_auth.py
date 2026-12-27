@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import datetime as dt
 
+from sqlalchemy import select
+
 from ais import auth
 from ais.api import app
-from ais.models import Role
+from ais.models import AuditLog, Role
 from tests.conftest import AuthClient, current_rev
 
 
@@ -145,3 +147,42 @@ def test_login_rate_limit(admin, anon, session, monkeypatch):
     for email in ("a@example.com", "b@example.com"):
         assert anon.post("/api/v1/auth/login", json={"email": email, "password": "x"}).status_code == 401
     assert anon.post("/api/v1/auth/login", json={"email": "c@example.com", "password": "x"}).status_code == 429
+
+
+COLORS = {"bar": "#43204f", "accent": "#7d3f98", "group": "#7d3f98", "host": "#b07a00"}
+
+
+def test_look_is_kept_per_user_without_a_revision(viewer, editor, anon, seeded, session):
+    assert anon.put("/api/v1/auth/me/look", json={}).status_code == 401
+    rev = current_rev(viewer)
+    assert viewer.get("/api/v1/auth/me").json()["look"] is None
+    plum = {"mode": "dark", "theme": "plum"}
+    assert viewer.put("/api/v1/auth/me/look", json=plum).json() == plum
+    assert viewer.put("/api/v1/auth/me/look", json=plum).status_code == 200  # unchanged: no second audit row
+    custom = {"mode": "system", "theme": "custom", "custom": COLORS}
+    assert viewer.put("/api/v1/auth/me/look", json=custom).json() == custom
+    assert viewer.get("/api/v1/auth/me").json()["look"] == custom
+    assert editor.get("/api/v1/auth/me").json()["look"] is None  # each user has their own
+    assert current_rev(viewer) == rev
+
+    rows = session.scalars(select(AuditLog).where(AuditLog.action == "user.look").order_by(AuditLog.id)).all()
+    me = viewer.get("/api/v1/auth/me").json()["user"]["email"]
+    assert [(r.actor, r.target_type, r.target_id, r.before, r.after, r.revision) for r in rows] == [
+        (me, "user", me, None, plum, None),
+        (me, "user", me, plum, custom, None),
+    ]
+
+
+def test_look_refuses_anything_but_a_look(viewer, seeded):
+    for bad in (
+        {"mode": "sepia"},
+        {"theme": "Plum;}"},
+        {"theme": "x" * 33},
+        {"theme": "custom"},
+        {"theme": "custom", "custom": {**COLORS, "bar": "red"}},
+        {"theme": "custom", "custom": {**COLORS, "bar": "#43204f\n"}},
+        {"theme": "custom", "custom": {"bar": "#43204f"}},
+        {"theme": "plum", "note": "x"},
+    ):
+        assert viewer.put("/api/v1/auth/me/look", json=bad).status_code == 422, bad
+    assert viewer.get("/api/v1/auth/me").json()["look"] is None
