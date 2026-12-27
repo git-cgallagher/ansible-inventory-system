@@ -2,16 +2,16 @@
 
 ``export_tree`` returns exactly the document ``POST /api/v1/import`` (its ``tree``) and
 ``ais import`` accept: ``variables`` (the declarations), ``all`` (nodes with their kinds,
-``inventory_name`` and their **own** variables, never resolved or folded ones) and ``tags``
+``inventory_name``, metadata and their **own** variables, never resolved or folded ones) and ``tags``
 (member paths). Importing it reproduces the tree it came from, which is what makes backup,
 restore (export at revision R, import), cloning (``as_path``) and GitOps one call each.
 ``tests/test_tree_export.py`` holds that round trip.
 
 It reads through ``load_snapshot``, so a pinned revision sees the tree of that moment,
-including a subtree deleted since. Two things are not temporal (AGENTS.md): variable
-definitions and tags. An export at revision R carries today's definitions and today's tag
-names and descriptions, with the memberships of the nodes that were live at R (``DELETE
-/nodes`` leaves membership rows, so those of a deleted subtree come back).
+including a subtree deleted since. An export at revision R carries the current
+``inventory_name`` and ``meta`` on each retained node row, today's definitions and
+today's tag names and descriptions, with the memberships of the nodes that were
+live at R (``DELETE /nodes`` leaves membership rows, so those of a deleted subtree come back).
 
 Stored strings are returned verbatim: nothing here templates.
 """
@@ -58,12 +58,14 @@ def _attached(snap: Snapshot, node: Node) -> list[str]:
 
 
 def _node_doc(node: Node, own: dict[str, Any] | None, attached: list[str] | None = None) -> dict[str, Any]:
-    """A non-host node's entry, keys in a fixed order (kind, inventory_name, profiles, vars)."""
+    """A node's entry, with its own metadata and variables."""
     doc: dict[str, Any] = {}
     if node.kind is not NodeKind.all:
         doc["kind"] = node.kind.value  # always: a group under `all` would re-import as a business
     if node.inventory_name:
         doc["inventory_name"] = node.inventory_name
+    if node.meta:
+        doc["meta"] = copy.deepcopy(node.meta)
     if attached:
         doc["profiles"] = attached
     if own:
@@ -83,11 +85,10 @@ def export_tree(
     """The tree (or the subtree at ``subtree``) as of ``revision``, in the import format.
 
     A subtree export keeps the chain ``all`` → … → the subtree's parent, so the document
-    still starts at ``all``. Those ancestors carry their kind and ``inventory_name`` only,
-    unless ``ancestor_vars``: the import is additive, so their values would overwrite the
-    destination's (a restore must not roll the parents back). With ``ancestor_vars`` the
-    document is self-contained: imported into an empty database, every exported host
-    resolves exactly as it did.
+    still starts at ``all``. Those ancestors carry their kind and a creation-only
+    ``inventory_name``. Variable and profile values are omitted unless ``ancestor_vars``.
+    With ``ancestor_vars`` the document is self-contained: imported into an empty
+    database, every exported host resolves exactly as it did.
 
     ``as_path`` re-roots the subtree for a clone: the subtree's root becomes that path, every
     node and tag member below moves with it, and the new chain of ancestors is described by
@@ -142,6 +143,7 @@ def export_tree(
             doc["kind"] = kind.value
         if inventory_name:
             doc["inventory_name"] = inventory_name
+            doc["inventory_name_on_create"] = True
         if attached:
             doc["profiles"] = attached
             used_profiles.update(attached)
@@ -186,6 +188,8 @@ def export_tree(
                     own = _own_vars(snap, kid)
                     used_keys.update(own)
                     out[kid.name] = own
+                    if kid.meta:
+                        doc.setdefault("host_meta", {})[kid.name] = copy.deepcopy(kid.meta)
                     exported.add(kid.id)
 
     # Profiles: every live one for the whole tree, the attached ones for a subtree; their

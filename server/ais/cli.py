@@ -194,6 +194,8 @@ def _import(args: argparse.Namespace) -> int:
             f"{result.nodes_created} nodes created, {result.variables_set} variables set, "
             f"{len(result.definitions_changed)} definitions changed, {len(result.tags_changed)} tags changed"
         )
+        if result.node_fields_before:
+            counts += f", {len(result.node_fields_before)} nodes updated"
         if args.dry_run or not result.changed:
             found = preview.impact(result.revision.id) if preview is not None and result.changed else None
             s.rollback()

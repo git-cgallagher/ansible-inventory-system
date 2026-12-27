@@ -63,7 +63,7 @@ from sqlalchemy.orm import Session
 from ais import audit, impact, schema
 from ais import profiles as profile_lib
 from ais.audit import current_change
-from ais.importer import ImportError_, live_node_by_path
+from ais.importer import ImportError_, live_node_by_path, metadata_json, replace_node_meta
 from ais.models import PATH_SEP, AuditLog, Node, NodeKind, NodeVariable, Profile, ProfileAttachment, ProfileVariable, Revision, Tag
 from ais.restore import RestoreError, restore_subtree
 
@@ -211,6 +211,7 @@ def footprint(session: Session, row: AuditLog, cache: dict[int, _ImportFacts] | 
         out += [("tag", n) for n in a.get("tags") or []]
         out += [("profile", n) for n in sorted(facts.profiles)]
         out += [("profiles", p) for p in sorted(facts.lists)]
+        out += [("node", p) for p in sorted(b.get("nodes") or {})]
         return out
     if act in ("profile.create", "profile.update"):
         return [("profile", row.target_id)]
@@ -570,8 +571,25 @@ def _set_list(ctx: _Ctx, row: AuditLog, path: str, names: list[str]) -> None:
     )
 
 
+def _restore_node_fields(ctx: _Ctx, row: AuditLog, path: str, old: dict[str, Any]) -> None:
+    from ais.api_write import node_out
+
+    node = _live(ctx, row, path)
+    was = node_out(node)
+    inventory_name = old.get("inventory_name")
+    old_meta = old.get("meta") or {}
+    meta_changed = metadata_json(was["meta"]) != metadata_json(old_meta)
+    if inventory_name == node.inventory_name and not meta_changed:
+        return
+    node.inventory_name = inventory_name
+    if meta_changed:
+        replace_node_meta(node, old_meta)
+    ctx.session.flush()
+    ctx.emit("node.update", "node", node.id, was, node_out(node), f"put back inventory_name and meta of {path}")
+
+
 def _invert(ctx: _Ctx, row: AuditLog) -> None:
-    from ais.api_write import live_vars, move_subtree, node_out
+    from ais.api_write import live_vars, move_subtree
 
     session = ctx.session
     b, a = row.before, row.after
@@ -587,14 +605,7 @@ def _invert(ctx: _Ctx, row: AuditLog) -> None:
     elif act == "node.create":
         _delete_exactly(ctx, row, a["path"], None, f"revision {row.revision}")
     elif act == "node.update":
-        node = _live(ctx, row, b["path"])
-        was = node_out(node)
-        node.inventory_name = b.get("inventory_name")
-        node.meta = copy.deepcopy(b.get("meta") or {})
-        session.flush()
-        now = node_out(node)
-        if now != was:
-            ctx.emit("node.update", "node", node.id, was, now, f"put back inventory_name and meta of {b['path']}")
+        _restore_node_fields(ctx, row, b["path"], b)
     elif act == "node.move":
         node = _live(ctx, row, a["path"])
         parent_path, _sep, name = b["path"].rpartition(PATH_SEP)
@@ -633,6 +644,8 @@ def _invert(ctx: _Ctx, row: AuditLog) -> None:
     elif act == "import":
         facts = _import_facts(session, row.revision)  # type: ignore[arg-type]
         before = b or {}
+        for path, old in sorted((before.get("nodes") or {}).items()):
+            _restore_node_fields(ctx, row, path, old)
         for name, was in sorted((before.get("tags") or {}).items()):
             _set_tag(ctx, row, name, was)
         for path, key in sorted(set(facts.replaced) | facts.added):

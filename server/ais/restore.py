@@ -3,7 +3,7 @@
 
 Built on the tree export round trip (``ais.tree``): ``export_tree(session, R, path)`` then
 ``import_tree_report`` in-process, so a restore reproduces exactly what that revision
-exported (own variables, kinds, ``inventory_name``, tag memberships) and nothing above the
+exported (own variables, kinds, ``inventory_name``, metadata, tag memberships) and nothing above the
 subtree is rolled back (the export's ancestors are structure only). On top of the import it:
 
 * refuses up front, with a message that says why: the root, a live node at the path (a
@@ -15,7 +15,6 @@ subtree is rolled back (the export's ancestors are structure only). On top of th
   which are structure only), and a profile that no longer exists refuses the restore (409:
   recreate it first). Recreating it here would leave the ``node.restore`` row's inverse (delete
   the subtree) unable to undo it;
-* copies node ``meta``, which the import format leaves out;
 * returns ``restored`` = ``[{old_id, id, path}]`` for every node, which the caller writes
   into the ``node.restore`` audit row. ``audit.node_lineage`` reads that map like a move's,
   so ``GET /audit?node=<path>`` still shows the history from before the delete.
@@ -168,7 +167,8 @@ def restore_subtree(
         )
     shared = rev is not None
     result = import_tree_report(
-        session, tree, actor=actor, message=message or f"restore {path} from revision {revision}", rev=rev, profile_values=False
+        session, tree, actor=actor, message=message or f"restore {path} from revision {revision}",
+        rev=rev, profile_values=False, update_existing_node_fields=False,
     )
     rev = result.revision
     if not shared:
@@ -183,8 +183,6 @@ def restore_subtree(
         new = new_by_path.get(old.path)
         if new is None or new.created_rev != rev.id:  # pragma: no cover - the checks above make this impossible
             raise ImportError_(f"restore of {path} did not recreate {old.path}")
-        if old.meta:
-            new.meta = dict(old.meta)  # the import format has no place for meta
         restored.append({"old_id": old.id, "id": new.id, "path": new.path})
     session.flush()
     return RestoreResult(
