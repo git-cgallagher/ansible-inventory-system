@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from ais.api_write import DRY_RUN, _audit, answer, begin, check_export, unchanged
 from ais.auth import Principal, require
-from ais.db import get_session
+from ais.db import DbSession
 from ais.importer import live_node_by_path, tag_conflict_error, tag_doc, tag_name_error
 from ais.locking import IfMatch
 from ais.models import Node, Role, Tag, TagMember
@@ -52,12 +52,12 @@ def check_tag_name(name: str) -> None:
 
 
 @router.get("/tags")
-def list_tags(principal: Principal = viewer, session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+def list_tags(principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     return [tag_out(session, t) for t in session.scalars(select(Tag).order_by(Tag.name))]
 
 
 @router.get("/tags/{name}")
-def get_tag(name: str, principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def get_tag(name: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     return tag_out(session, _get_tag(session, name))
 
 
@@ -79,7 +79,7 @@ def put_tag(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Create or converge a tag. An unchanged tag answers ``changed: false`` without a
     revision (no precondition, no audit row), like the other idempotent PUTs."""
@@ -165,7 +165,7 @@ def delete_tag(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"delete tag {name}")
     tag = _get_tag(session, name)

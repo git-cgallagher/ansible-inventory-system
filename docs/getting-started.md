@@ -725,6 +725,8 @@ The answer has:
 - `resolved`: the merged values, before Jinja.
 - `provenance`: for each key, which node set it. For merge/append keys, every node that
   contributed.
+- `group_names`: the groups Ansible gives the host, tag groups included (`ungrouped` for a host
+  directly under `all` that no tag holds).
 - `rendered`: the values after Jinja, with mock or supplied facts and `inventory_hostname`,
   `group_names` and friends.
 - `errors`: each key that failed to evaluate, and why.
@@ -1206,7 +1208,8 @@ overwrites what they did to those things. A change's own revisions never conflic
 other. `force` never makes the revert guess: an inverse that cannot apply now (the node moved
 away, the path is taken, a JSON Schema tightened since rejects the old value) is refused either
 way, with what blocked it. Reverting something that was already reverted answers 409
-`already reverted` with the revision that did it.
+`already reverted` with the revision that did it. A change id can be used again after a rollback:
+reverting it then undoes only its revisions that are still in effect.
 
 Per-host history is kept by a background task in the API process. It stores a host's state
 only in the revisions where it changed. A revision it skipped is computed on demand, so every

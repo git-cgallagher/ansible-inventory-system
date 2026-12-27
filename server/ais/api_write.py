@@ -21,11 +21,11 @@ from sqlalchemy.orm import Session
 
 from ais import audit, impact, keycheck, profiles, schema
 from ais.auth import Principal, require
-from ais.db import get_session
+from ais.db import DbSession
 from ais.importer import ImportError_, check_kind, check_name, check_position, definition_doc, infer_kind, live_node_by_path
 from ais.audit import current_source
 from ais.locking import IfMatch, begin_write, check_precondition, etag, lock_for_write
-from ais.models import PATH_SEP, MergeStrategy, Node, NodeKind, NodeVariable, ProfileAttachment, Revision, Role, TagMember, VariableDefinition
+from ais.models import PATH_SEP, MergeStrategy, Node, NodeKind, NodeVariable, ProfileAttachment, Revision, Role, TagMember, VariableDefinition, close_row
 from ais.resolver import build_export, current_revision, load_snapshot
 from ais.restore import RestoreError, restore_subtree
 
@@ -162,10 +162,10 @@ def _set_var(session: Session, node: Node, key: str, value: Any, rev: Revision) 
     current = session.scalar(
         select(NodeVariable).where(NodeVariable.node_id == node.id, NodeVariable.key == key, NodeVariable.deleted_rev.is_(None))
     )
-    if current is not None and current.value == value:
+    if current is not None and schema.same_value(current.value, value):
         return False
     if current is not None:
-        current.deleted_rev = rev.id
+        close_row(session, current, rev.id)
     session.add(NodeVariable(node_id=node.id, key=key, value=value, created_rev=rev.id))
     return True
 
@@ -241,7 +241,7 @@ def create_node(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     if (req.parent_id is None) == (req.parent_path is None):
         raise HTTPException(422, "exactly one of parent_id or parent_path is required")
@@ -292,7 +292,7 @@ def patch_node(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"patch node {node_id}")
     node = get_live_node(session, node_id)
@@ -320,7 +320,7 @@ def move_node(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Move and/or rename a node with its whole subtree.
 
@@ -386,9 +386,9 @@ def move_subtree(session: Session, rev: Revision, node: Node, new_parent: Node, 
     for n in old_rows:
         n.deleted_rev = rev.id
     for nv in old_vars:
-        nv.deleted_rev = rev.id
+        close_row(session, nv, rev.id)
     for pa in old_attached:
-        pa.deleted_rev = rev.id
+        close_row(session, pa, rev.id)
     session.flush()  # close before reopening, so the live unique indexes never see both
 
     id_map: dict[int, int] = {}
@@ -465,7 +465,7 @@ def delete_node(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Delete a node and its subtree (closed under one revision; earlier revisions keep them,
     and ``POST /nodes/restore`` brings them back). A node with live descendants is refused
@@ -492,8 +492,8 @@ def delete_subtree(session: Session, rev: Revision, node: Node, subtree: list[No
     before = {**node_out(node, live_vars(session, node.id)), "subtree": [n.path for n in subtree]}
     for n in subtree:
         n.deleted_rev = rev.id
-    for nv in session.scalars(select(NodeVariable).where(NodeVariable.node_id.in_(ids), NodeVariable.deleted_rev.is_(None))):
-        nv.deleted_rev = rev.id
+    for nv in session.scalars(select(NodeVariable).where(NodeVariable.node_id.in_(ids), NodeVariable.deleted_rev.is_(None))).all():
+        close_row(session, nv, rev.id)
     profiles.close_attachments(session, rev, ids)  # a restore re-attaches them (the tree export carries them)
     session.flush()
     return before
@@ -514,7 +514,7 @@ def restore_node(
     response: Response,
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Bring a deleted subtree back as it was at ``revision``: nodes, own variables, node
     ``meta`` and tag memberships, under one new revision (201). The restored nodes get new
@@ -581,7 +581,7 @@ def put_var(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     if not key or len(key) > 255:
         raise HTTPException(422, "invalid key")
@@ -589,7 +589,7 @@ def put_var(
     # never need a new revision; a real change still needs a fresh If-Match.
     node = get_live_node(session, node_id)
     current = live_vars(session, node.id)
-    if key in current and current[key] == req.value:
+    if key in current and schema.same_value(current[key], req.value):
         return unchanged(response, session, dry_run, {"node_id": node.id, "key": key, "value": req.value})
     _check_value(session, key, req.value, node.path)
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"set {key} on {node.path}")
@@ -610,7 +610,7 @@ def delete_var(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"unset {key} on node {node_id}")
     node = get_live_node(session, node_id)
@@ -649,7 +649,7 @@ def put_definition(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     if req.json_schema is not None:
         try:
@@ -697,7 +697,7 @@ def delete_definition(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"undeclare variable {name}")
     definition = session.get(VariableDefinition, name)

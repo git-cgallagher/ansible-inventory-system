@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
                 from ais.render import MOCK_HOSTNAME, render_templates
 
                 facts = json.loads(args.facts) if args.facts else None
-                out["rendered"], out["errors"] = render_templates(out["resolved"], facts=facts, hostname=args.host or MOCK_HOSTNAME, chain=out["chain"])
+                out["rendered"], out["errors"] = render_templates(out["resolved"], facts=facts, hostname=args.host or MOCK_HOSTNAME, group_names=out["group_names"])
             json.dump(out, sys.stdout, indent=2, default=str)
         print()
         return 0

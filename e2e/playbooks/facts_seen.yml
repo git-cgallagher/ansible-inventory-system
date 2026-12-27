@@ -1,0 +1,14 @@
+# What a play really sees on every host: written to files by a real module, one per host.
+- name: Record the variables each host gets
+  hosts: "{{ target | default('all') }}"
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Write them down
+      ansible.builtin.copy:
+        content: "{{ seen | to_json }}"
+        dest: "{{ out }}/{{ inventory_hostname }}.json"
+        mode: "0600"
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+        seen: "{{ dict(keys | zip(keys | map('extract', hostvars[inventory_hostname]))) }}"

@@ -18,6 +18,8 @@ names another ``$schema``; ``format`` is not asserted.
 
 from __future__ import annotations
 
+import json
+
 from typing import Any
 
 from jsonschema import Draft202012Validator, exceptions, validators
@@ -31,6 +33,37 @@ MAX_REPORTED = 5
 
 class SchemaViolation(ValueError):
     pass
+
+
+def same_value(a: Any, b: Any) -> bool:
+    """Whether writing ``b`` over ``a`` changes nothing. In Python ``1 == True``, so ``==`` dropped
+    a write of ``true`` over ``1``. ``1`` and ``1.0`` are the same here on purpose: SQLite stores
+    ``1.0`` as ``1``, so telling them apart would make every re-import a change."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_value(v, b[k]) for k, v in a.items())
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same_value, a, b))
+    return a == b
+
+
+def json_value(value: Any) -> Any:
+    """``value`` as it reads back from the database (a YAML mapping's ``80:`` key becomes
+    ``"80"``). Raises ``SchemaViolation`` for what is not a JSON value (a YAML date, NaN) or what
+    PostgreSQL cannot store (a NUL character, half a surrogate pair); SQLite took those and
+    answered them back as something else or as a 500."""
+    try:
+        text = json.dumps(value, allow_nan=False, ensure_ascii=False)
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise SchemaViolation("not storable: half of a surrogate pair in a string") from exc
+    except (TypeError, ValueError) as exc:
+        raise SchemaViolation(f"not a JSON value: {exc}") from exc
+    # Escaped backslashes go first: a literal backslash followed by "u0000" is not a NUL.
+    if "\\u0000" in text.replace("\\\\", ""):
+        raise SchemaViolation("not storable: a NUL character in a string")
+    return json.loads(text)
 
 
 def _validator(schema: dict[str, Any]):
@@ -60,6 +93,10 @@ def problem(schema: dict[str, Any] | None, value: Any) -> str | None:
 
 def check_value(session: Session, key: str, value: Any, path: str) -> None:
     """Refuse one value about to be stored at ``path``."""
+    try:
+        json_value(value)
+    except SchemaViolation as exc:
+        raise SchemaViolation(f"{key} at {path}: {exc}") from exc
     definition = session.get(VariableDefinition, key)
     msg = problem(definition.json_schema if definition else None, value)
     if msg is not None:

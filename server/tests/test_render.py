@@ -39,7 +39,9 @@ def test_mock_host_render_magic_vars(viewer, seeded):
         "/api/v1/render",
         json={"path": "all.commercial.lab.dc1.web", "overrides": {"me": "{{ inventory_hostname }} in {{ group_names | join('/') }}"}, "mock_hostname": "lab-web99"},
     ).json()
-    assert out["rendered"]["me"] == "lab-web99 in commercial/commercial_lab/commercial_lab_dc1/commercial_lab_dc1_web"
+    assert out["rendered"]["me"] == (
+        "lab-web99 in business_commercial/commercial/commercial_lab/commercial_lab_dc1/commercial_lab_dc1_web/datacenter_dc1/tier_lab"
+    )  # what Ansible gives a real host there, tag groups included
     assert out["rendered"]["http_port"] == 8081
     no_template = viewer.post("/api/v1/render", json={"path": "all.commercial.lab.dc1.web", "template": False}).json()
     assert "rendered" not in no_template and "errors" not in no_template

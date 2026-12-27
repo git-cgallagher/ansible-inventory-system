@@ -1,0 +1,15 @@
+# Every host of the play records something about itself in the inventory, delegated to the
+# controller: with forks these are concurrent writers.
+- name: Record per host
+  hosts: tier_prod
+  gather_facts: false
+  tasks:
+    - name: Record
+      git_cgallagher.inventory.variable:
+        url: "{{ lookup('ansible.builtin.env', 'AIS_URL') }}"
+        token: "{{ lookup('ansible.builtin.env', 'AIS_TOKEN') }}"
+        path: "{{ paths[inventory_hostname] }}"
+        key: "{{ key }}"
+        value: "{{ inventory_hostname }}"
+      delegate_to: localhost
+      throttle: "{{ throttle | int }}"

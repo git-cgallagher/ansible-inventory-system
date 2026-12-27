@@ -34,7 +34,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 PATH_SEP = "."
 
@@ -402,3 +402,14 @@ class SnapshotPass(Base):
     hosts_checked: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     rows_written: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     seconds: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+
+
+def close_row(session: Session, row: NodeVariable | Profile | ProfileVariable | ProfileAttachment, rev_id: int) -> None:
+    """End a live temporal value row at ``rev_id``. A row the same revision opened (a revert that
+    undoes a set and its unset does both) was never live at any revision, and ``ck_*_revs`` has no
+    room for it, so it goes. Flushed at once: SQLAlchemy would insert its successor first."""
+    if row.created_rev == rev_id:
+        session.delete(row)
+        session.flush()
+    else:
+        row.deleted_rev = rev_id

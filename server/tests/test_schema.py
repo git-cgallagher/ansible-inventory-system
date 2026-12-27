@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from ais import schema
 from ais.importer import ImportError_, import_tree
 from tests.conftest import current_rev
 
@@ -51,3 +54,16 @@ def test_importer_validates(session, seeded):
         assert "invalid json_schema" in str(exc)
     else:
         raise AssertionError("import accepted an invalid schema")
+
+
+@pytest.mark.parametrize("text", ["\0", "a\0b", "\\\0", "\\\\\0", "\\u0000\0"])
+def test_nul_is_refused(text):
+    with pytest.raises(schema.SchemaViolation, match="NUL"):
+        schema.json_value({"k": [text]})
+    with pytest.raises(schema.SchemaViolation, match="NUL"):
+        schema.json_value({text: 1})
+
+
+@pytest.mark.parametrize("text", ["\\u0000", "\\\\u0000", "u0000", "\\", "\n\\u0000", "\x01"])
+def test_text_that_only_looks_like_nul_is_kept(text):
+    assert schema.json_value({text: [text]}) == {text: [text]}

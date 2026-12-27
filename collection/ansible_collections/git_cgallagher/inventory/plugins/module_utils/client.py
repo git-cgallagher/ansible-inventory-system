@@ -259,10 +259,23 @@ def split_path(path):
     return parent, name
 
 
+def same_value(a, b):
+    """Whether writing ``b`` over ``a`` changes nothing (the server's rule, ``ais.schema``). In
+    Python ``1 == True``, so ``==`` made a task that sets ``true`` over ``1`` report "not
+    changed" and write nothing."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a) == set(b) and all(same_value(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same_value(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def var_changes(current, wanted, purge):
     """(to_set, to_unset) turning ``current`` into ``wanted`` (keys not in wanted are
     left alone unless ``purge``)."""
-    to_set = dict((k, v) for k, v in wanted.items() if k not in current or current[k] != v)
+    to_set = dict((k, v) for k, v in wanted.items() if k not in current or not same_value(current[k], v))
     to_unset = [k for k in current if k not in wanted] if purge else []
     return to_set, to_unset
 
@@ -304,7 +317,7 @@ def ensure_node(client, module, path, kind=None, inventory_name=None, meta=None,
             patch["clear_inventory_name"] = True
         else:
             patch["inventory_name"] = inventory_name
-    if meta is not None and meta != (node.get("meta") or {}):
+    if meta is not None and not same_value(meta, node.get("meta") or {}):
         patch["meta"] = meta
     to_set, to_unset = var_changes(before["vars"], variables, purge_vars)
     after_vars = dict(before["vars"])

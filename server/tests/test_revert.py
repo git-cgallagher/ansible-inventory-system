@@ -398,6 +398,93 @@ def test_already_reverted(editor, session, built):  # noqa: F811
     assert d["error"] == "already reverted" and d["reverted_by"] == [undone]
 
 
+def test_a_reused_change_id_reverts_only_what_is_still_live(editor, session, built):  # noqa: F811
+    """A rollout rolled back and run again under the same id: the second revert undoes the
+    second run (it answered "already reverted" and left it live)."""
+    path, rev = f"/api/v1/nodes/{EAST}", built
+    node = editor.get(path).json()["id"]
+    change = {"X-AIS-Change": "CHG-7"}
+
+    def run(rev, value):
+        return editor.put(f"/api/v1/nodes/{node}/vars/again", json={"value": value}, if_match=rev, headers=change).json()["revision"]
+
+    def undo(rev, **body):
+        return editor.post("/api/v1/changes/CHG-7/revert", json=body, if_match=rev)
+
+    first = run(rev, "one")
+    undone = undo(first).json()
+    second = run(undone["revision"], "two")
+    assert undo(second, dry_run=True).json()["reverted"] == [second]
+    r = undo(second)
+    assert r.status_code == 201 and r.json()["reverted"] == [second]
+    assert "again" not in editor.get(path).json()["vars"]
+    again = undo(r.json()["revision"])
+    assert again.status_code == 409 and again.json()["detail"]["error"] == "already reverted"
+    assert again.json()["detail"]["reverted_by"] == [undone["revision"], r.json()["revision"]]
+    # a reverted revert puts its revisions back to "not reverted"
+    redo = _revert(editor, r.json()["revision"], r.json()["revision"]).json()["revision"]
+    assert editor.get(path).json()["vars"]["again"] == "two"
+    detail = undo(redo).json()["detail"]
+    assert detail["error"] != "already reverted" and detail["conflicts"]  # refused out loud, never skipped
+
+
+def test_a_change_that_set_and_unset_the_same_things(editor, session, built):  # noqa: F811
+    """Its revert puts each one back and removes it again within one revision. That opened and
+    closed a row at the same revision: a 500 on the table's check."""
+    change = {"X-AIS-Change": "CHG-6"}
+    before, rev = _state(session), built
+
+    def do(method, url, body=None):
+        nonlocal rev
+        kw = {} if body is None else {"json": body}
+        r = getattr(editor, method)(f"/api/v1{url}", headers=change, if_match=rev, **kw)
+        assert r.status_code in (200, 201), r.text
+        rev = r.json()["revision"]
+        return r.json()
+
+    node = _id(editor, EAST)
+    for value in (1, 2):
+        do("put", f"/nodes/{node}/vars/brief", {"value": value})
+        do("delete", f"/nodes/{node}/vars/brief")
+    for value in (1, 2):
+        do("put", "/profiles/brief-p", {"description": f"v{value}", "vars": {"brief": value}})
+        do("put", f"/nodes/{node}/profiles", {"profiles": ["brief-p"]})
+        do("put", f"/nodes/{node}/profiles", {"profiles": []})
+        do("delete", "/profiles/brief-p")
+    group = do("post", "/nodes", {"parent_path": EAST, "name": "brief", "vars": {"brief": 1}})
+    do("delete", f"/nodes/{group.get('id') or _id(editor, EAST + '.brief')}")
+    do("put", f"/nodes/{node}/vars/brief", {"value": 3})
+    r = editor.post("/api/v1/changes/CHG-6/revert", json={}, if_match=rev)
+    assert r.status_code == 201, r.text
+    assert _state(session) == before
+
+
+def test_forcing_a_change_that_holds_its_own_reverts(editor, session, built):  # noqa: F811
+    change = {"X-AIS-Change": "CHG-9"}
+    before = _state(session)
+    rev = editor.put(f"/api/v1/nodes/{_id(editor, EAST)}/vars/brief", json={"value": 1}, if_match=built, headers=change).json()["revision"]
+    for _ in range(2):  # revert it, then revert that
+        rev = editor.post(f"/api/v1/revisions/{rev}/revert", json={}, if_match=rev, headers=change).json()["revision"]
+    assert editor.post("/api/v1/changes/CHG-9/revert", json={}, if_match=rev, headers=change).status_code == 409
+    r = editor.post("/api/v1/changes/CHG-9/revert", json={"force": True}, if_match=rev, headers=change)
+    assert r.status_code == 201, r.text
+    assert _state(session) == before
+
+
+def test_reverting_a_revert_that_deleted_a_group_and_its_hosts(editor, session, built):  # noqa: F811
+    """The inverse of the group's delete restores its hosts too; their own deletes, in the same
+    revision, were then refused ("exists now")."""
+    change = {"X-AIS-Change": "CHG-8"}
+    rev = editor.post("/api/v1/nodes", json={"parent_path": EAST, "name": "redo"}, if_match=built, headers=change).json()["revision"]
+    for name in ("redo-01", "redo-02"):
+        rev = editor.post("/api/v1/nodes", json={"parent_path": f"{EAST}.redo", "name": name, "kind": "host"}, if_match=rev, headers=change).json()["revision"]
+    before = editor.get("/api/v1/tree").json()
+    undone = editor.post("/api/v1/changes/CHG-8/revert", json={}, if_match=rev).json()["revision"]
+    r = _revert(editor, undone, undone)
+    assert r.status_code == 201, r.text
+    assert editor.get("/api/v1/tree").json() == before
+
+
 # -------------------------------------------------------------------- refusals
 
 

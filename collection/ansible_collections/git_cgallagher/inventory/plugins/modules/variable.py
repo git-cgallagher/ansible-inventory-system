@@ -85,7 +85,7 @@ revision:
 
 from ansible.module_utils.basic import AnsibleModule
 
-from ansible_collections.git_cgallagher.inventory.plugins.module_utils.client import Client, with_impact, write_argument_spec
+from ansible_collections.git_cgallagher.inventory.plugins.module_utils.client import Client, same_value, with_impact, write_argument_spec
 
 
 def main():
@@ -114,7 +114,7 @@ def main():
             module.exit_json(changed=True, diff=with_impact(diff, data.get("impact")), impact=data.get("impact"), revision=data["revision"], key_warnings=[])
         client.write("DELETE", "/nodes/%d/vars/%s" % (node["id"], key))
         module.exit_json(changed=True, diff=diff, revision=client.revision, key_warnings=[])
-    if present and current[key] == p["value"]:
+    if present and same_value(current[key], p["value"]):
         module.exit_json(changed=False, value=current[key], revision=client.current_revision(), key_warnings=[])
     diff = {"before": {key: current[key]} if present else {}, "after": {key: p["value"]}}
     if module.check_mode:

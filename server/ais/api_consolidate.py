@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from ais import consolidate
 from ais.api_write import _audit, _check_value, _var_target, answer, begin, review_keys
 from ais.auth import Principal, require
-from ais.db import get_session
+from ais.db import DbSession
 from ais.importer import live_node_by_path
 from ais.locking import IfMatch
 from ais.models import Node, NodeVariable, Role
@@ -48,7 +48,7 @@ def list_suggestions(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Values that two or more branches repeat and that one node above could set once."""
     try:
@@ -63,7 +63,7 @@ def show_plan(
     target: str = Query(description="Path of the node to move the value up to"),
     value: str | None = Query(None, description="The value to move, as JSON (text that is not JSON is a string); default: the one most nodes repeat"),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """What would move, what stays, and which branches would start inheriting the value."""
     plan = _plan(session, key, target, parse_value(value))
@@ -119,7 +119,7 @@ def move_up(
     response: Response,
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Set ``key`` once on ``target``, remove it from the nodes below that repeat the value,
     and set the overrides, all under one revision."""

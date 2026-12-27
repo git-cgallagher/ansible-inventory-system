@@ -21,13 +21,13 @@ import json
 import os
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ais import auth
-from ais.db import get_session
+from ais.db import DbSession
 from ais.models import Role, User
 
 router = APIRouter(prefix="/api/v1/auth/oidc", tags=["auth"])
@@ -86,7 +86,7 @@ async def oidc_login(request: Request, ui: bool = False):
 
 
 @router.get("/callback", name="oidc_callback")
-async def oidc_callback(request: Request, session: Session = Depends(get_session)):
+async def oidc_callback(request: Request, session: Session = DbSession):
     _not_configured()
     token = await _client().authorize_access_token(request)
     claims = token.get("userinfo") or {}
