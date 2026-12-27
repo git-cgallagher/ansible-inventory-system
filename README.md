@@ -178,7 +178,8 @@ cd web && npm ci && npm run build      # Node 22; then `ais serve` serves it at 
 npm run dev                            # or: hot reload on :5173, API proxied to :8000
 ```
 
-The screenshots here and at the top show the example tree (`examples/seed.yml`).
+The screenshots here and at the top show the example tree (`examples/seed.yml`), with a few
+repeated values added for Consolidate.
 
 **Tree**: a group's contents, the variables set on it, and what it inherits from where.
 
@@ -188,9 +189,30 @@ The screenshots here and at the top show the example tree (`examples/seed.yml`).
 
 ![The Render page for web01: each variable with its resolved value and the node or profile that set it](docs/images/render.png)
 
-**Consolidate**: a value that two groups repeat, moved up to one place, with a preview of the hosts it changes.
+**Suggestions**: names already in use, with how often, as you type a variable.
+
+![Typing "s" as the key of a new variable lists sysctl, site_code, packages and other names in use](docs/images/suggest-names.png)
+
+Then the values that name has elsewhere, here while writing a `group_vars` block.
+
+![In the Add group_vars box, "log_level:" offers debug, info and warning](docs/images/suggest-values.png)
+
+**Add group_vars**: the whole block in one revision, with the hosts it changes shown before you confirm.
+
+![The Add group_vars box with two variables and the preview "This changes 1 host" above the Confirm button](docs/images/add-group-vars.png)
+
+**Consolidate**: finds values that several groups or hosts repeat, and suggests where to set each one once.
+
+![The Consolidate page with three suggestions: backup_window, timezone and ssh_port, each with the group to move it up to](docs/images/consolidate-list.png)
+
+"Review" asks whether each branch without the variable inherits it or gets an override, with a
+suggestion, and previews the hosts that change.
 
 ![The Consolidate page: moving timezone up to all.commercial, with one branch asked to inherit or override, and the preview "This changes 1 host"](docs/images/consolidate.png)
+
+**Themes**: light or dark, ready-made themes, or your own colors.
+
+![The Settings page in dark mode with the Ocean theme selected](docs/images/themes.png)
 
 What each page does:
 
