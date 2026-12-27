@@ -6,7 +6,8 @@ Read-only analysis; ``ais.api_consolidate`` applies it. Two questions:
   node, so that setting the value there once takes fewer places than now.
 * ``plan``: for one key and one target node, what moving it up means for every node below:
 
-  - ``sources``: nodes that set exactly the value and lose it, because they then inherit it;
+  - ``sources``: nodes that set exactly the value and lose it, because they then inherit it
+    (no host below one changes, whatever the merge strategy);
   - ``keeps``: nodes that set the key and stay as they are (another value, or a profile
     attached there that would show through if the node's own value went);
   - ``gaps``: the topmost branches where nothing sets the key. They start inheriting the
@@ -17,10 +18,12 @@ cannot unset a variable, so a gap that has no value today either inherits the ne
 some value of its own.
 
 Fold keys (``merge``, ``append``, ``unique_append``) add up down the path, so nothing below can
-opt out: overrides are refused, a keep gets the moved value *as well*, and only the first
-source on each chain is removed (a second one is a contribution of its own). When the target
-contributes already, its value becomes the fold of both. ``suggestions`` therefore offers a
-fold key only when every branch below starts with the same contribution, which changes no host.
+opt out: overrides are refused, and a keep gets the moved value *as well*. The order counts, so
+a source is only ever the first contribution below the target: one that comes after another
+node's or an attached profile's would move in front of it and change the result. When the
+target contributes already, its value becomes the fold of both, unless their types differ in a
+way that makes that another result (refused). ``suggestions`` offers a fold key only when every
+branch below starts with the same contribution, which changes no host.
 
 A profile's value is never moved: it belongs to the profile. It counts as setting the key at
 every node the profile is attached to (``Snapshot.layers``).
@@ -106,6 +109,20 @@ def _current(snap: Snapshot, node: Node, key: str) -> dict[str, Any] | None:
     return None
 
 
+def _folds_alike(snap: Snapshot, node: Node, key: str, own: Any, value: Any) -> bool:
+    """Whether ``fold(own, value)`` stored on ``node`` gives what ``own`` there and ``value``
+    right below gives. It does, except where a type mismatch makes ``fold`` replace: then
+    folding the two first loses the replacement of what ``node`` inherits."""
+    strategy = snap.strategy(key)
+    acc = None
+    for anc in snap.chain(node):
+        for name, values in snap.layers(anc.id):
+            if key in values and not (anc.id == node.id and name is None):
+                acc = fold(strategy, acc, values[key])
+    apart = fold(strategy, fold(strategy, acc, own), value)
+    return canonical(apart) == canonical(fold(strategy, acc, fold(strategy, own, value)))
+
+
 # --------------------------------------------------------------------- plan
 
 
@@ -183,7 +200,7 @@ def plan(session: Session, key: str, target: str, wanted: Wanted = NO_VALUE) -> 
         s = setters.get(n.id)
         if s is None:
             stack.extend(reversed(snap.children(n)) if n.id in marked else ())
-        elif s.owns and (folds or s.profile is None):
+        elif s.owns and s.profile is None:
             movable[canonical(s.own)] += 1
             first.setdefault(canonical(s.own), s.own)
     if not movable:
@@ -196,7 +213,11 @@ def plan(session: Session, key: str, target: str, wanted: Wanted = NO_VALUE) -> 
     current = _current(snap, top, key)
     own = setters.get(top.id)
     if folds:
-        target_value = fold(strategy, own.own, value) if own is not None and own.owns else value
+        target_value = value
+        if own is not None and own.owns:
+            target_value = fold(strategy, own.own, value)
+            if not _folds_alike(snap, top, key, own.own, value):
+                raise ConsolidateError(f"{target} sets {key} itself, to a value of another type than {chosen}: adding the two there would change the hosts below")
         writes = own is None or not own.owns or canonical(target_value) != canonical(own.own)
     else:
         target_value = value
@@ -214,29 +235,23 @@ def plan(session: Session, key: str, target: str, wanted: Wanted = NO_VALUE) -> 
         hosts=_hosts_below(snap),
     )
 
-    # (node, the nearest setter above it below the target: "" none, "moved" or "kept" (a fold key
-    # only tracks "moved"), whether there is any setter above it)
-    walk = [(n, "", False) for n in reversed(snap.children(top))]
+    # (node, the nearest setter above it below the target: "" none, "moved" or "kept")
+    walk = [(n, "") for n in reversed(snap.children(top))]
     while walk:
-        n, above, covered = walk.pop()
+        n, above = walk.pop()
         s = setters.get(n.id)
         if s is not None:
-            if folds:
-                moves = s.owns and canonical(s.own) == chosen and above != "moved"
-            else:
-                moves = s.owns and canonical(s.own) == chosen and s.profile is None and above != "kept"
-            if moves:
+            if s.owns and canonical(s.own) == chosen and s.profile is None and (above == "" or (above == "moved" and not folds)):
                 out.sources.append(n)
                 above = "moved"
             else:
                 out.keeps.append({"path": n.path, "kind": n.kind.value, "hosts": out.hosts[n.id], "value": s.value, "profile": s.profile})
-                above = above if folds else "kept"
-            covered = True
+                above = "kept"
         elif n.id not in marked:
-            if not covered:
+            if not above:
                 out.gaps.append(n)
             continue
-        walk.extend((c, above, covered) for c in reversed(snap.children(n)))
+        walk.extend((c, above) for c in reversed(snap.children(n)))
     return out
 
 
@@ -319,6 +334,8 @@ def _suggest_key(snap: Snapshot, key: str, setters: dict[int, _Setter], hosts: C
                 if folds:
                     if sum_.gaps or not sum_.uniform or len(sum_.moves) > 1:
                         continue
+                    if own is not None and own.owns and not _folds_alike(snap, node, key, own.own, raw[c]):
+                        continue
                     with_value, saves = hosts[node.id], sum_.moves[c] - (0 if own is not None and own.owns else 1)
                 else:
                     applies = now == c
@@ -344,12 +361,12 @@ def _suggest_key(snap: Snapshot, key: str, setters: dict[int, _Setter], hosts: C
         s = setters.get(node.id)
         if s is not None:
             c = canonical(s.value)
-            movable = s.owns and (folds or s.profile is None)
+            movable = s.owns and s.profile is None
             if node.kind is NodeKind.host:
                 sum_.open_hosts = 1
             sum_.hosts[c] += sum_.open_hosts
             sum_.open_hosts = sum_.gaps = 0
-            sum_.uniform = movable and not (folds and s.profile is not None)
+            sum_.uniform = movable
             # Below a setter only the same value could go too; for a fold key the first one only.
             sum_.moves = Counter({c: 1 + (0 if folds else sum_.moves[c])}) if movable else Counter()
         below[node.id] = sum_

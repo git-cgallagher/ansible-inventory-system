@@ -1105,7 +1105,8 @@ already. You can also choose any variable and any level yourself.
 - **Removed from**: nodes that set exactly this value. They inherit it afterwards, so their hosts
   see no change.
 - **Keep their own value**: nodes that set something else, and nodes where an attached profile
-  sets the variable too (without the node's own value, the profile's would take over).
+  sets the variable too (without the node's own value, the profile's would take over). For a
+  variable that adds up, also every node below another one that sets it, because the order counts.
 - **Branches without it**: nothing sets the variable there, so they would start inheriting the
   value. Choose **inherit** or **override** for each. If they get a different value today, the
   suggestion is an override that keeps it. If they have none, the suggestion is to inherit,

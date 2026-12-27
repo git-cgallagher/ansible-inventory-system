@@ -204,7 +204,9 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   for the GET and the POST alike, and `_suggest_key` counts the same thing in one bottom-up pass:
   `test_random_trees_hold_the_promise` holds the two together and holds the promise that a
   `replace` move changes only hosts in `gaps`. A node with a profile that sets the key is never a
-  source of a `replace` key (the profile's value would show through). Fold keys take no overrides.
+  source (the profile's value would show through). Fold keys take no overrides, and only the first
+  contribution below the target may move: order counts, and no host below a source may change
+  (`test_random_hand_picked_moves_…`).
 - **Change ids** (`X-AIS-Change`, module option `change`, CLI `--change`) are validated in
   `RequestIdMiddleware` (`audit.CHANGE_RE`: 1-64 of `[A-Za-z0-9._:+@-]`, no `ais_` prefix; 400
   otherwise, and the message never contains the value). They are one URL path segment as they

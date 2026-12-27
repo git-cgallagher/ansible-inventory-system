@@ -12,7 +12,8 @@ from sqlalchemy import select
 
 from ais import consolidate
 from ais.importer import import_tree_report
-from ais.models import AuditLog
+from ais.models import AuditLog, NodeKind
+from ais.resolver import load_snapshot
 from ais.varsearch import canonical, parse_value
 from tests.conftest import current_rev
 from tests.test_impact import _check, _world
@@ -181,6 +182,42 @@ def test_a_fold_key_adds_to_the_target_and_to_everything_below(editor, engine, t
     assert got["a1"] == got["d1"] == ["vim", "nginx"] and got["c1"] == ["vim", "nginx", "jq"]
 
 
+def _fold_tree(session, strategy: str, above, d1: dict, d2: dict, **more):
+    dc = lambda host, d: {"kind": "group", "children": {}, "hosts": {host: {}}, **d}  # noqa: E731
+    import_tree_report(session, {"variables": {"o": {"merge_strategy": strategy}}, **more, "all": {**above, "children": {"c": {"children": {"d1": dc("h1", d1), "d2": dc("h2", d2)}}}}})
+    session.commit()
+
+
+@pytest.mark.parametrize("strategy, x, y", [("merge", {"a": 2}, {"a": 1}), ("append", ["x"], ["y"])])
+def test_a_fold_source_never_lies_below_another_setter(editor, engine, session, strategy, x, y):
+    # h3 gets y then x; taking g's x would put it in front of d2's y
+    g = {"g": {"kind": "group", "vars": {"o": x}, "hosts": {"h3": {}}}}
+    _fold_tree(session, strategy, {}, {"vars": {"o": x}}, {"vars": {"o": y}, "children": g})
+    p = _plan(editor, "o", target="all.c", value=json.dumps(x)).json()
+    assert [s["path"] for s in p["sources"]] == ["all.c.d1"] and [k["path"] for k in p["keeps"]] == ["all.c.d2", "all.c.d2.g"]
+    before = _values(engine, "o")
+    _check(editor, engine, "POST", URL, {"key": "o", "target": "all.c", "value": x}, in_body=True)
+    assert _values(engine, "o")["h1"] == before["h1"]
+
+
+def test_a_fold_source_has_no_profile_that_sets_the_key(editor, session):
+    _fold_tree(session, "merge", {}, {"vars": {"o": {"a": 2}}, "profiles": ["p"]}, {"vars": {"o": {"a": 2}}}, profiles={"p": {"vars": {"o": {"a": 1}}}})
+    p = _plan(editor, "o", target="all.c").json()
+    assert [s["path"] for s in p["sources"]] == ["all.c.d2"]
+    assert [(k["path"], k["profile"]) for k in p["keeps"]] == [("all.c.d1", "p")]
+
+
+def test_types_that_do_not_fold_alike_are_refused(editor, session):
+    # h1 gets {"k": {"y": 1}}: c's 5 replaces all's mapping. c = fold(5, {"y": 1}) would bring x back
+    same = {"vars": {"o": {"k": {"y": 1}}}}
+    _fold_tree(session, "merge", {"vars": {"o": {"k": {"x": 1}}}}, same, same)
+    c = editor.get("/api/v1/nodes/all.c").json()["id"]
+    editor.put(f"/api/v1/nodes/{c}/vars/o", json={"value": {"k": 5}}, if_match=current_rev(editor))
+    r = _plan(editor, "o", target="all.c")
+    assert r.status_code == 422 and "another type" in r.json()["detail"]
+    assert editor.get(URL).json()["total"] == 0
+
+
 # ------------------------------------------------------------- suggestions
 
 
@@ -221,6 +258,8 @@ def _random_tree(rng: random.Random) -> dict:
         out = {k: rng.choice(values[:3]) for k in ("r1", "r2") if rng.random() < 0.45}
         if rng.random() < 0.4:
             out["f1"] = rng.choice([["x"], ["y"]])
+        if rng.random() < 0.4:
+            out["f2"] = rng.choice([{"a": 1}, {"a": 2}, {"a": {"b": 1}}])
         return out
 
     def node(depth: int) -> dict:
@@ -234,13 +273,13 @@ def _random_tree(rng: random.Random) -> dict:
         return out
 
     return {
-        "variables": {"f1": {"merge_strategy": rng.choice(["append", "unique_append"])}},
-        "profiles": {"p1": {"vars": {"r1": "a"}}, "p2": {"vars": {"r2": "b", "f1": ["x"]}}},
+        "variables": {"f1": {"merge_strategy": rng.choice(["append", "unique_append"])}, "f2": {"merge_strategy": "merge"}},
+        "profiles": {"p1": {"vars": {"r1": "a"}}, "p2": {"vars": {"r2": "b", "f1": ["x"], "f2": {"a": 1}}}},
         "all": node(0),
     }
 
 
-@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 6])  # 5 has nothing to suggest
 def test_random_trees_hold_the_promise(editor, engine, session, seed):
     """Every suggestion's numbers equal the plan's and the resolver's; moving it up changes
     exactly the hosts in gaps (none for a fold key), and none at all with the overrides."""
@@ -276,3 +315,44 @@ def test_random_trees_hold_the_promise(editor, engine, session, seed):
         if plan.suggest == "override":
             assert run(overrides=[{"path": g, "value": plan.current["value"]} for g in gaps])[0] == set()
     assert current_rev(editor) > start
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_hand_picked_moves_change_no_host_below_a_source(editor, engine, session, seed):
+    """Any level and any value, suggested or not: a node that loses its copy keeps its result."""
+    rng = random.Random(seed)
+    import_tree_report(session, _random_tree(rng))
+    session.commit()
+    world = _world(engine)
+    snap = load_snapshot(session)
+    picks = []
+    for key in ("f1", "f2", "r1"):
+        moves = []
+        for node in snap.nodes.values():
+            if node.kind is NodeKind.host:
+                continue
+            try:
+                values = consolidate.plan(session, key, node.path).values
+            except consolidate.ConsolidateError:
+                continue
+            moves += [(key, node.path, v["value"]) for v in values]
+        picks += rng.sample(moves, min(6, len(moves)))
+    assert {k for k, _t, _v in picks} == {"f1", "f2", "r1"}
+    moved = 0
+    for key, target, value in picks:
+        try:
+            sources = [n.path for n in consolidate.plan(session, key, target, parse_value(json.dumps(value))).sources]
+        except consolidate.ConsolidateError as exc:
+            assert "another type" in str(exc)
+            continue
+        assert sources
+        r = editor.post(URL, json={"key": key, "target": target, "value": value}, if_match=current_rev(editor))
+        assert r.status_code == 200, r.text
+        after = _world(engine)
+        for h, (path, resolved, _g) in world.items():
+            if any(path == s or path.startswith(s + ".") for s in sources):
+                assert canonical(after[h][1]) == canonical(resolved), (key, target, value, h)
+        rev = r.json()["revision"]
+        assert editor.post(f"/api/v1/revisions/{rev}/revert", json={}, if_match=rev).status_code == 201
+        moved += 1
+    assert moved
