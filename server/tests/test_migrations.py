@@ -79,3 +79,22 @@ def test_0005_drops_repeated_snapshot_rows(tmp_path):
         passes = conn.execute(text("SELECT count(*) FROM snapshot_pass")).scalar()
     assert kept == [1, 3] and passes == 0
     eng.dispose()
+
+
+def test_0010_keeps_users_and_tokens_both_ways(tmp_path):
+    """``user_account`` is the parent of ``api_token`` (ON DELETE CASCADE): neither adding nor
+    dropping ``look`` may rebuild it."""
+    eng = _fresh(tmp_path)
+    cfg = aisdb.alembic_config()
+    with eng.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0009")
+        conn.execute(text("INSERT INTO user_account (id, email, auth_source, role, is_active, created_at) VALUES (1, 'u@example.com', 'local', 'viewer', true, CURRENT_TIMESTAMP)"))
+        conn.execute(text("INSERT INTO api_token (user_id, name, token_hash, prefix, kind, created_at) VALUES (1, 't', 'h', 'p', 'personal', CURRENT_TIMESTAMP)"))
+    count = text("SELECT count(*) FROM api_token t JOIN user_account u ON u.id = t.user_id")
+    for step, target in ((command.upgrade, "0010"), (command.downgrade, "0009"), (command.upgrade, "head")):
+        with eng.begin() as conn:
+            cfg.attributes["connection"] = conn
+            step(cfg, target)
+            assert conn.execute(count).scalar() == 1, target
+    eng.dispose()

@@ -3,9 +3,7 @@ import { api } from "../api";
 import { ImpactSummary, StrategyBadge } from "../components";
 import { useApp } from "../context";
 import type { InvNode, WriteResult } from "../types";
-import { formatValue, parseValue, type Format } from "../value";
-
-const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+import { formatValue, KEY_RE, parseValue, type Format } from "../value";
 
 /** Edit one key at one node as JSON or YAML. Save first asks the server for a dry run
  * (`If-Match` = the revision the page shows) and shows how many hosts the value changes;

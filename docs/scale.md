@@ -204,6 +204,13 @@ What is left at the root is reading 110k light rows twice and folding the setter
 key (18,400 distinct `packages` setters here, most of the 1.08 s). That is about a third of
 the export check the write itself runs, so it was not worth more.
 
+### Map (2026-12-27)
+
+`GET /api/v1/nodes/{ref}/map` counts groups and hosts below each child with one recursive walk of
+the subtree. `ais.nodemap.node_map` called directly (no HTTP) on PostgreSQL 16, the 100k-host
+tree from `bench/generate.py` after `ANALYZE`, median of 5: root 130 ms, a business (25,200
+hosts) 34 ms, a tier (8,400) 15 ms, a datacenter (1,680) 6 ms, deeper groups 4-5 ms.
+
 ### Node lookup (2026-11-05, issue 27)
 
 The UI's host and path pickers used to download every node (`GET /api/v1/nodes`) and filter

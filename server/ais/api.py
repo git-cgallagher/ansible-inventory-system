@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from ais import __version__, api_auth, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodesearch, oidc, profiles, varsearch
+from ais import __version__, api_auth, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, profiles, varsearch
 from ais.auth import Principal, require
 from ais.db import get_session, init_db
 from ais.importer import ImportError_, import_tree_report, live_node_by_path
@@ -230,6 +230,30 @@ def children(node_id: int, principal: Principal = viewer, session: Session = Dep
     api_write.get_live_node(session, node_id)
     rows = session.scalars(select(Node).where(Node.parent_id == node_id, Node.deleted_rev.is_(None)).order_by(Node.name))
     return [api_write.node_out(n) for n in rows]
+
+
+@app.get("/api/v1/nodes/{ref}/map")
+def node_map(
+    ref: str,
+    offset: int = Query(0, ge=0, description="Skip this many children (groups first, then hosts, each by name)"),
+    limit: int = Query(nodemap.DEFAULT_LIMIT, ge=1, le=nodemap.MAX_LIMIT, description="At most this many children"),
+    principal: Principal = viewer,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """A live node (id or path) and one page of its children, each with ``counts``: direct
+    ``children``, ``groups`` and ``hosts`` anywhere below, ``vars`` and ``profiles`` set on the
+    node itself. ``node.counts.children`` is the number of children over all pages."""
+    n = api_write.get_live_node(session, int(ref)) if ref.isdigit() else live_node_by_path(session, ref)
+    if n is None:
+        raise HTTPException(404, f"node {ref!r} does not exist")
+    counts, page = nodemap.node_map(session, n, offset=offset, limit=limit)
+    return {
+        "revision": current_revision(session),
+        "node": {**api_write.node_out(n), "counts": counts[n.id]},
+        "children": [{**api_write.node_out(c), "counts": counts[c.id]} for c in page],
+        "offset": offset,
+        "limit": limit,
+    }
 
 
 @app.get("/api/v1/nodes/{node_id}/vars/{key}")

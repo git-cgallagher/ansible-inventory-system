@@ -285,6 +285,8 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # How the web UI looks for this user (``api_auth.Look``); NULL until they choose.
+    look: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
     tokens: Mapped[list["ApiToken"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 

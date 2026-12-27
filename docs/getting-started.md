@@ -395,6 +395,28 @@ change](#preview-a-change)). The page shows
 each inherited value greyed out, with the node it comes from. If someone saved first, the page
 says so, reloads, and keeps your text for you to re-apply.
 
+**Map** draws the same inventory left to right, one column per level. Click a group to open the
+next level and click it again to close it, or use the arrow keys and Enter. Groups are blue and
+hosts are orange, here and in the tree. Each group shows the
+hosts below it and the variables it sets itself, and the bar under it is its share of the hosts
+on the map. The page of the node you clicked is below the map, with the same buttons as in the
+tree. A long level shows 25 nodes and a "Show more" card; the search box jumps straight to a
+node. "Start the map at …" keeps only the branch you are in.
+
+**Settings** changes how the app looks for you: light, dark or like your system, a ready-made
+theme, or your own colors for the top bar, buttons and links, groups and hosts. Colors that would
+be hard to read are lightened or darkened, and the page warns when groups and hosts look too
+alike. To pass a theme on, copy the line under "Share this theme"; pasting one there applies it.
+The choice is saved with your account, so it follows you to any browser you sign in on. It is not
+inventory data: it makes no revision, though the audit log records it (`user.look`).
+
+To add variables in bulk, use **Add group_vars** (**Add host_vars** on a host) and paste the YAML
+of a `group_vars` file. **Preview** says how many variables it sets, which of them were already
+set there and how many hosts change; **Confirm** writes them in one revision, all or nothing.
+Keys you leave out are kept. "Add child" has the same YAML box for a new group's or host's first
+variables. The block is recorded as one `import` in the audit log, so a single key's **history**
+link does not list it; the Revisions page does, and can revert it.
+
 Wherever the UI asks for a host or a path (Render, Diff, the move dialog's new parent,
 Search's subtree, the audit log's node and subtree), type part of a name or a path: a list of
 up to 20 matching nodes opens, each with its path under the name. Exact names come first, then
@@ -852,6 +874,27 @@ Points worth knowing:
 - Use **one** inventory server per inventory. Mixing another source in is allowed by Ansible,
   but its groups and variables then interleave with this one's precedence.
 
+### `ansible -i plugin.py` (no collection)
+
+Where installing the collection is awkward, copy `inventory/plugin.py` to the controller. It is
+an executable inventory script that needs only Python 3.8+, and gives the same groups, hosts
+and variables as the plugin:
+
+```bash
+chmod +x plugin.py
+export AIS_URL=https://inventory.example.com
+export AIS_TOKEN="$(your-secret-tool get ais-ci-token)"
+ansible -i plugin.py tier_prod -m ping
+AIS_SUBTREE=all.federal.prod ansible-playbook -i plugin.py site.yml
+```
+
+Ansible passes a script no options, so every setting is an environment variable: `AIS_SUBTREE`,
+`AIS_REVISION`, `AIS_GROUP_SEPARATOR`, `AIS_EMIT_TAGS`, `AIS_TIMEOUT`, `AIS_VALIDATE_CERTS` and
+`AIS_ETAG_STORE` match the plugin's options. The `db` plugin reads only `AIS_URL`, `AIS_TOKEN` and
+`AIS_ETAG_STORE` from the environment. The points above hold for the script too, except that
+Ansible's inventory cache never applies to scripts. Keep `any_unparsed_is_failed`: a script that
+fails is also only a warning without it.
+
 ## 9. Secrets
 
 **Don't store secret values in the inventory.** Every viewer can read every value: export and
@@ -1139,6 +1182,7 @@ revision still answers exactly. `ais snapshots status` shows how far it has got.
 | `AIS_OIDC_ISSUER`, `AIS_OIDC_CLIENT_ID`, `AIS_OIDC_CLIENT_SECRET`, `AIS_SECRET_KEY` | unset | OIDC sign-in (untested; all four enable it); also `AIS_OIDC_AUTO_PROVISION=1`, `AIS_OIDC_DEFAULT_ROLE`, `AIS_OIDC_REDIRECT_URL`, `AIS_COOKIE_SECURE` |
 
 On the Ansible side: `AIS_URL`, `AIS_TOKEN` and `AIS_ETAG_STORE` feed the plugin and modules.
+The inventory script takes more (section 8, or `plugin.py --help`).
 
 ### Backups
 
@@ -1246,6 +1290,7 @@ As of 0.4.1:
 |---|---|---|
 | a playbook prints `Could not match supplied host pattern` and `skipping: no hosts matched`, and exits 0 | the inventory didn't load, and Ansible treats that as a warning. Look above for `Failed to parse inventory`: `Connection refused` (server down), `404` with `revision=` in the URL (a pinned revision that doesn't exist), `rejected the token`, or `could not be verified by inventory plugin` (next row) | fix the cause, and set `any_unparsed_is_failed = True` under `[inventory]` so it fails the run next time (section 8) |
 | `inventory source '…' could not be verified by inventory plugin 'git_cgallagher.inventory.db'` | the file's name doesn't end in `ais.yml`, `ais.yaml`, `inventory.yml` or `inventory.yaml` | rename it (e.g. `prod.ais.yml`) |
+| with `-i plugin.py`: `Failed to parse inventory with 'ini' plugin … Error parsing host definition` | Ansible tried to read the script as an INI file: it isn't executable, or it ran and failed | `chmod +x plugin.py`; if a `'script' plugin` warning comes first, the `ais:` line in it is the real cause |
 | `Completely failed to parse inventory source` | the inventory didn't load and `any_unparsed_is_failed` is on, as it should be | the warnings above it say why (the two rows above) |
 | `[WARNING]: ais: inventory revision N comes from Ansible's inventory cache` | `cache: true` is set; the server wasn't asked, so the hosts can be up to `cache_timeout` old | `--flush-cache`, or remove `cache: true` (section 8) |
 | `401` / plugin says "rejected the token" | missing, wrong, expired or revoked token | check `AIS_TOKEN`; `ais token list` |

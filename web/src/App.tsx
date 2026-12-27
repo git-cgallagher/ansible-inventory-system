@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, currentSession, errorText, setSession, setUnauthorizedHandler } from "./api";
 import { AppContext } from "./context";
+import { flushLook, lookFromAccount, setLookErrorHandler } from "./look";
 import { href, useRoute } from "./router";
 import type { Definition, Role, Session } from "./types";
 import { canEdit } from "./types";
 import { Login } from "./views/Login";
 import { TreeView } from "./views/Tree";
+import { MapView } from "./views/MapView";
 import { RenderView } from "./views/Render";
 import { DiffView } from "./views/Diff";
 import { RevisionsView } from "./views/Revisions";
@@ -15,10 +17,12 @@ import { SearchView } from "./views/Search";
 import { TagsView } from "./views/Tags";
 import { ProfilesView } from "./views/Profiles";
 import { TokensView } from "./views/Tokens";
+import { SettingsView } from "./views/Settings";
 import { Notice } from "./components";
 
 const VIEWS: { id: string; label: string; editorOnly?: boolean }[] = [
   { id: "tree", label: "Tree" },
+  { id: "map", label: "Map" },
   { id: "render", label: "Render" },
   { id: "variables", label: "Variables" },
   { id: "profiles", label: "Profiles" },
@@ -28,6 +32,7 @@ const VIEWS: { id: string; label: string; editorOnly?: boolean }[] = [
   { id: "revisions", label: "Revisions" },
   { id: "audit", label: "Audit", editorOnly: true },
   { id: "tokens", label: "Tokens" },
+  { id: "settings", label: "Settings" },
 ];
 
 export default function App() {
@@ -42,7 +47,10 @@ export default function App() {
       .catch((e) => setError(errorText(e)));
   }, []);
 
-  useEffect(() => setUnauthorizedHandler(() => setSess(null)), []);
+  useEffect(() => {
+    setUnauthorizedHandler(() => setSess(null));
+    setLookErrorHandler(setError);
+  }, []);
 
   const signIn = useCallback((s: Session) => {
     setSession(s);
@@ -52,8 +60,10 @@ export default function App() {
   useEffect(() => {
     if (!session) return;
     // The token may carry a lower role than the user (a capped token); trust /auth/me.
-    api<{ role: Role; user: { email: string } }>("/api/v1/auth/me")
+    const showLook = lookFromAccount();
+    api<{ role: Role; user: { email: string }; look: unknown }>("/api/v1/auth/me")
       .then((me) => {
+        showLook(me.look);
         if (me.role !== session.role || me.user.email !== session.email) signIn({ ...session, role: me.role, email: me.user.email });
       })
       .catch((e) => setError(errorText(e)));
@@ -68,6 +78,7 @@ export default function App() {
   };
 
   const signOut = async () => {
+    await flushLook();
     try {
       await api("/api/v1/auth/logout", { method: "POST" });
     } catch {
@@ -80,6 +91,9 @@ export default function App() {
   const views = VIEWS.filter((v) => !v.editorOnly || canEdit(session.role));
   let body;
   switch (route.view) {
+    case "map":
+      body = <MapView path={route.params.get("path")} root={route.params.get("root")} />;
+      break;
     case "render":
       body = <RenderView params={route.params} />;
       break;
@@ -106,6 +120,9 @@ export default function App() {
       break;
     case "tokens":
       body = <TokensView onSignedOut={forget} />;
+      break;
+    case "settings":
+      body = <SettingsView />;
       break;
     default:
       body = <TreeView path={route.params.get("path")} />;

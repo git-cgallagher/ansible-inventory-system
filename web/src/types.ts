@@ -287,3 +287,30 @@ export interface Revisioned<T> {
   revision: number;
   rows: T;
 }
+
+/** `counts` in `GET /nodes/{ref}/map`: direct children, groups and hosts anywhere below,
+ * variables and profiles set on the node itself. */
+export interface NodeCounts {
+  children: number;
+  groups: number;
+  hosts: number;
+  vars: number;
+  profiles: number;
+}
+
+export type MapNode = InvNode & { counts: NodeCounts };
+
+/** One node and a page of its children (`node.counts.children` = all of them). */
+export interface MapResult {
+  revision: number;
+  node: MapNode;
+  children: MapNode[];
+  offset: number;
+  limit: number;
+}
+
+/** `POST /import`: one revision for everything in the tree. */
+export interface ImportResult extends WriteResult {
+  nodes_created: number;
+  variables_set: number;
+}
