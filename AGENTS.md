@@ -457,6 +457,10 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   and hosts on first use and caches each node's emitted vars (`_emitted`): shared, never mutate.
   Not-found is a `KeyError("unknown path 'all.x'")`; turn one into an HTTP detail or CLI error
   with `key_error_message(exc)`, never `str(exc)` (that quotes it twice, issue #49).
+- `docs/images/` — the README's screenshots of the UI (light default theme, 1360 px wide at 2x). Take
+  them from a throwaway server on `examples/seed.yml` with an `@example.com` user, never from a real
+  inventory; `consolidate.png` also needs `timezone: UTC` on `commercial.prod.dc1`'s `web` and `db`.
+  Retake one when its page changes visibly.
 - `docs/getting-started.md` — the user guide; `README.md` stays the short reference. A change to
   commands, settings, limits, roles or deployment updates both. `deploy/compose.prod.yml` —
   production overrides that guide's section 3 uses.

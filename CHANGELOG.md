@@ -35,6 +35,7 @@
   variables and ETag store as the `db` plugin; settings come from the environment (`AIS_URL`,
   `AIS_TOKEN`, and `AIS_SUBTREE`, `AIS_REVISION`, `AIS_GROUP_SEPARATOR`, `AIS_EMIT_TAGS`,
   `AIS_TIMEOUT`, `AIS_VALIDATE_CERTS`, `AIS_ETAG_STORE`). It needs its executable bit.
+- **README: screenshots of the web UI** (Map, Tree, Render and Consolidate), taken on the example tree.
 
 ### Changed
 - **Release automation: only a commit that passed CI on `main` is released.** `release.yml` now

@@ -7,6 +7,8 @@ An authoritative, database-backed Ansible inventory with a **strict tree hierarc
 per-variable merge strategies, revision history, and a render endpoint that shows what
 any real or hypothetical host resolves to.
 
+![The Map page: the example inventory drawn as one column per level, from all to the hosts web01 and web02](docs/images/map.png)
+
 **Status: 0.4.1 (2026-11-06): fixes (the `host` module's lookup no longer downloads the tree, plain-text 404 details) and docs (revision ids can have gaps on PostgreSQL). 0.4.0 (2026-11-05): profiles, revert and change ids, restore, previews of every write, variable search, typo warnings, tree export, a tag module (see `CHANGELOG.md`; deleting a non-empty group now needs confirmation). 0.3.0 (2026-11-05) was a security fix to the render; 0.2.0 was the first release (2026-11-01).** Phase 4 closed the write gaps (tags, `node_move`
 and `import` modules, enforced JSON Schemas, bad-token audit, login limiter), gave the UI node,
 variable, tag and token management, proved 100k hosts (`docs/scale.md`) and added release
@@ -175,6 +177,22 @@ builds it in; from a checkout:
 cd web && npm ci && npm run build      # Node 22; then `ais serve` serves it at /
 npm run dev                            # or: hot reload on :5173, API proxied to :8000
 ```
+
+The screenshots here and at the top show the example tree (`examples/seed.yml`).
+
+**Tree**: a group's contents, the variables set on it, and what it inherits from where.
+
+![The Tree page: the inventory tree on the left; on the right the group web with its hosts, its own variables, its profile and its inherited variables](docs/images/tree.png)
+
+**Render**: every variable a host ends up with, and the level each one comes from.
+
+![The Render page for web01: each variable with its resolved value and the node or profile that set it](docs/images/render.png)
+
+**Consolidate**: a value that two groups repeat, moved up to one place, with a preview of the hosts it changes.
+
+![The Consolidate page: moving timezone up to all.commercial, with one branch asked to inherit or override, and the preview "This changes 1 host"](docs/images/consolidate.png)
+
+What each page does:
 
 - **Sign in** with a local account (`ais user create … --role editor` prompts for the
   password). A single sign-on button appears when `AIS_OIDC_*` is configured (unverified, like
@@ -481,5 +499,6 @@ and how to rerun them (`bench/generate.py`, `bench/benchmark.py`).
 | `web/` | React + TypeScript UI (Vite; builds into `server/ais/static`), Playwright smoke in `e2e/` |
 | `examples/` | `seed.yml` tree, `inventory.yml`, `ansible.cfg` |
 | `docs/getting-started.md` | the long walk: concepts, deployment, design, operations |
+| `docs/images/` | the screenshots in this README |
 | `bench/`, `docs/scale.md` | synthetic 100k-host generator, benchmark, compose overlay; results |
 | `deploy/` | `compose.yml` + `Dockerfile` (PostgreSQL + API; the image builds the UI in a Node stage); `compose.prod.yml` production overrides |
