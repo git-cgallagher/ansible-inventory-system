@@ -245,6 +245,33 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   (issue #43). It relies on tier 1 (name equal to `q`, ignoring case) coming first with the
   whole `limit`, so never reorder `nodesearch`'s tiers or cap a tier below `limit`;
   `test_exact_name_first_however_many_partial_matches` guards it.
+- **The map loads one level per request** (`GET /nodes/{ref}/map`, `ais.nodemap`; page 25, cap 200),
+  never the node list; `e2e/z-map.spec.ts` checks it. `MapView` caches pages by **path**; every
+  write (`onStructure`, `onValues`) bumps `wanted`, which re-reads all open pages and swaps them in
+  one go, so no cached id is patched. A child beyond the loaded page (deep link) is appended to its
+  parent's list and not counted in `loaded`, the offset of "show more".
+- **"Add group_vars" (`BulkVars`) is a `POST /import`** of the node's spine with each ancestor's real
+  `kind` (an import infers a missing kind from the depth and refuses a mismatch). It must send
+  `If-Match` on the dry run too: an import would re-create a node deleted in between. Its one
+  audit row is an `import`, so `GET /audit?node=&key=` does not list it.
+- **Suggestions are a help, never a gate.** `Suggest.tsx` (text box or area; nothing is picked unless
+  highlighted, so Enter and Tab keep their meaning) + `varSuggest.ts` (`completeVars` = top-level YAML
+  lines only). Data: `varsearch.keys_in_use` / `values_in_use`, which count stored contributions
+  with SQL and resolve nothing. Group JSON values by `cast(…, Text)`, then `canonical`. A failed lookup
+  suggests nothing. A list must not open over a finished block (it would cover the buttons).
+- **The tree lists groups before hosts** (sorted in `Tree.tsx`; `/children` is by name). The arrow
+  stops its `dblclick`, or two quick clicks on it would toggle a third time. A group's `Contents` is
+  a page of `/map`, not `/children`.
+- **Themes** (`web/src/theme.ts`, `#/settings`) are four colors. A user's choice is `user_account.look`
+  (migration 0010, `PUT /auth/me/look`, audited as `user.look`; account data, so no revision, no
+  `If-Match` and nothing for `revert`), sent by `web/src/look.ts` 0.4 s after the last change.
+  `localStorage['ais.look']` is only the copy that paints the first frame and the login page;
+  `/auth/me` replaces it, with the default when the account has none. The server checks the shape,
+  not the theme name, so adding or removing a theme is a UI change only. `derive`
+  adjusts each to be readable per mode and `applyLook` sets CSS variables on `<html>`. The default
+  theme sets none: `styles.css` is its source, and `DEFAULT_COLORS`/`SOFT` must match it. Style
+  groups and hosts with `--c-group`/`--c-host` only. `e2e/settings.spec.ts` checks every theme's
+  contrast and color-blind separation, so a new theme needs no other test.
 - **Node detail reads through `POST /render {path, template: false}`**, also for hosts, so the
   page shows exactly what a mock host at that path would get. (Renders write nothing.) Own vars
   are the provenance entries whose `path` is the node's **and that have no `profile`** (a
@@ -277,7 +304,8 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
 Public repo `git-cgallagher/ansible-inventory-system` (created 2026-11-01; full new-public-repo
 baseline from `~/Code/AGENTS.md`). CI `ci.yml`: job `test` (pytest incl. parity, Python 3.12 +
 3.14, plus an `ansible-inventory --graph` smoke), job `image` (docker build) and job `collection`
-(`ansible-test sanity`, `ansible-test units` (no server) and the module integration targets
+(first the release gate's offline tests, `.github/ci/ci-green-test.sh`, then
+`ansible-test sanity`, `ansible-test units` (no server) and the module integration targets
 against a live `ais serve` on SQLite, Python 3.12; the step mints an editor token into the gitignored `integration_config.yml`) and job
 `web` (`npm ci`, `npm run build` = `tsc` + Vite, then the Playwright smoke against `e2e/serve.sh`;
 the report is uploaded on failure). The `image` job builds the UI too (Node stage in the
@@ -289,14 +317,40 @@ through a `postgres:16` service, on PostgreSQL (`AIS_TEST_DATABASE_URL`). Work o
 work; use `git worktree add` in the scratchpad instead.
 
 **Release** (`release.yml`): **never published to Ansible Galaxy** (Chris, 2026-11-01; there is
-no `galaxy` environment or key). Every push to `main` reads the collection's `galaxy.yml` version;
-when no GitHub release `v<version>` exists it builds the collection and creates that release with
-the tarball, tagging the merge commit for a new version or building from the existing tag's
-tree when the tag already exists. A merge that changes the collection without a bump is a no-op
-(with a notice). One version for
-everything: `server/pyproject.toml`, `ais.__version__`, `galaxy.yml` and `web/package.json` move
-together, and a release PR bumps all four plus `CHANGELOG.md`. Merge one release PR at a time
-and wait for its run.
+no `galaxy` environment or key). **Only a commit that passed CI on `main` is released** (release
+gate, 2026-12-04). `release.yml` runs after every `CI` run on `main` (`workflow_run`; only a green
+push run, which is a merge, goes on) and on demand (`workflow_dispatch`, from `main` only). It has
+no weekly run (Gotchas: 90 days). Whatever the trigger, its `gate` job runs
+`.github/ci/ci-green.sh` before the release job checks anything out:
+1. It fixes one commit: the CI run's `head_sha` after `CI`, or `main`'s head, resolved once, for
+   a manual run. A manual run takes no SHA, so no caller picks the commit.
+2. It requires that commit on `main` (`compare/<sha>...main` is `identical` or `ahead`).
+3. Every check `main`'s rulesets require (all 5, `test (3.12)`, `test (3.14)`, `image`,
+   `collection` and `web`, are `CI` jobs) must be a job in that commit's **push** run on `main`
+   in this repository. Each such job must be success or skipped, and the run must have concluded
+   success.
+
+Any error, missing run or red run fails the job with the reason as an `::error::`, and nothing is
+released. The gate job has no environment or secret; its token is `contents: read` plus
+`actions: read` (to list the runs). The gate script comes from the same commit as the running
+workflow file (`github.sha`), never from the CI run's `head_sha` once `main` has moved on. After a
+merge, and on every manual run from `main`, that is `main`'s head, which is also the commit the
+gate judges. The `release` job (its `contents: write` unchanged) then checks out exactly the
+commit the gate printed, checks the checkout against it and reads that commit's `galaxy.yml`
+version. When no GitHub release `v<version>` exists, it builds the collection and creates that
+release with the tarball, tagging that commit. **A tag `v<version>` without a release fails the
+run**: the job used to build the tag's tree, which the gate never judged (every tag from v0.2.0
+to v0.4.1 has its release). Finish such a release by hand from a checkout of the tag:
+`ansible-galaxy collection build --output-path /tmp/dist` in the collection directory, then
+`gh release create v<version> /tmp/dist/*.tar.gz --verify-tag --title v<version> --notes '…'`
+(the notes as in `release.yml`). Or delete the tag, and the next release run tags the commit it
+gates. A merge that changes the collection without a bump is a no-op (with a notice). One version
+for everything: `server/pyproject.toml`, `ais.__version__`, `galaxy.yml` and `web/package.json`
+move together, and a release PR bumps all four plus `CHANGELOG.md`. Merge one release PR at a time
+and wait for its `CI` run on `main`, then for the release run that follows it.
+`.github/ci/ci-green-test.sh` tests the gate offline, including the exact command line the gate
+step passes on each trigger (`step_args` in the suite: change it whenever that step's flags
+change), and CI's `collection` job runs it.
 
 ## Commands
 ```bash
@@ -331,6 +385,14 @@ npx playwright test                                    # smoke: starts e2e/serve
 E2E_BASE_URL=http://127.0.0.1:8000 npx playwright test # against a server you run (seed imported, e2e user created)
 # schema drift check (prints [] on SQLite; `tests/test_migrations.py` asserts it on both databases):
 AIS_DATABASE_URL=sqlite:////tmp/drift.db ../.venv/bin/ais init-db && ../.venv/bin/python -c "from alembic.autogenerate import compare_metadata; from alembic.migration import MigrationContext; from ais.db import make_engine; from ais.models import Base; c=make_engine('sqlite:////tmp/drift.db').connect(); print(compare_metadata(MigrationContext.configure(c, opts={'compare_type': True}), Base.metadata))"
+# the release gate (release.yml's gate job), from the repo root. Offline tests, with a fake gh (needs jq):
+.github/ci/ci-green-test.sh
+# live and read-only, with your gh login: prints the commit a manual run would release, or fails with the reason
+.github/ci/ci-green.sh --repo git-cgallagher/ansible-inventory-system --ref refs/heads/main --event workflow_dispatch
+# what the run after CI does for a given commit
+.github/ci/ci-green.sh --repo git-cgallagher/ansible-inventory-system --ref refs/heads/main \
+  --event workflow_run --sha <40-character sha> --run-event push --run-head-branch main \
+  --run-head-repo git-cgallagher/ansible-inventory-system --run-conclusion success
 ```
 The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). CI also runs
 3.12, so no 3.13+-only syntax.
@@ -346,7 +408,7 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `snapshot_pass`, `0006` = `revision.change` / `audit_log.change` + `ix_audit_revision`, `0007` =
   `ix_nodevar_key_live (key, deleted_rev)` + `audit_log.key` (backfilled) + `ix_audit_key`, `0008` =
 `pg_trgm` + `ix_node_name_trgm`/`ix_node_path_trgm` (GIN, PostgreSQL only, migration-only like
-`path_ltree`; the drift test skips them by name)). On SQLite
+`path_ltree`; the drift test skips them by name), `0009` = profiles, `0010` = `user_account.look`). On SQLite
   `init_db` migrates with `PRAGMA foreign_keys=OFF` and runs `PRAGMA foreign_key_check` before
   turning them back on. `server/alembic.ini` is for hand use only.
 - `server/ais/audit.py` — `RequestIdMiddleware` (`X-Request-ID` in/out, `X-AIS-Source` →
@@ -368,6 +430,9 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   answer is short; `%`/`_` escaped). Live filter `deleted_rev IS NULL` without a revision (the
   partial indexes' predicate), `_live_at` with one. Tests: `tests/test_nodesearch.py`; timings
   and plans: `docs/scale.md` "Node lookup".
+- `server/ais/nodemap.py` — `node_map(session, node, offset=, limit=)`: the Map page's counts, from
+  one recursive walk over `parent_id` (its index prefix is `uq_node_parent_name_live`). Tests:
+  `tests/test_nodemap.py`. UI side: `web/src/mapLayout.ts` (pure layout), `views/MapView.tsx`.
 - `server/ais/resolver.py` — `fold`, `load_snapshot(revision, subtree, paths=, keys=)` (revision-aware
   for nodes and vars; subtree and paths filter in SQL, the subtree through `path_ltree` on
   PostgreSQL), `load_chain(revision, host=|path=)` (just the ancestor chain, which is all
@@ -436,6 +501,11 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   no-op (200, `changed: false`, no revision, no audit row) and a `dry_run` (no `If-Match` needed).
 - `collection/.../plugins/inventory/db.py` — the plugin (`fetch_export` does the ETag
   revalidation; `etag_store` option). Accepts `inventory.yml` / `ais.yml` file names.
+- `inventory/plugin.py` — the inventory script for `ansible -i plugin.py`. Standard library only
+  (it must run where neither the collection nor Ansible is importable), so it repeats db.py's
+  small fetch/ETag code on purpose; same URL parameters in the same order = same store file. A
+  change to `db.py`'s options, `_fetch`, store format or `_populate` goes into both.
+  `tests/test_inventory_script.py` compares the two (`--list`, `--list --export`) per option.
 - `collection/.../plugins/module_utils/client.py` — `Client` (token/url from options or
   `AIS_TOKEN`/`AIS_URL`, `change` from the option or `AIS_CHANGE` sent as `X-AIS-Change` on every
   request (the option is in the shared `api` fragment, so a group `module_defaults` works for info
@@ -570,6 +640,10 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   tag is only valid for the same parameters; the plugin's store is keyed per URL.
 - `~/.cache/ais/export-*.json` (the plugin's ETag store) holds a full inventory copy per
   source on the controller. `AIS_ETAG_STORE=""` disables it (tests use a tmp dir).
+- **An inventory script's group with none of `hosts`/`vars`/`children` becomes a host** of that
+  name (ansible-core's `script` plugin), so `inventory/plugin.py` always emits all three keys. The
+  script also needs its executable bit (`git update-index --chmod=+x inventory/plugin.py` if a copy
+  lost it); without it Ansible tries to read the Python source as INI.
 - **A failed inventory load is a warning in Ansible, and the playbook exits 0 on no hosts**
   (server down, bad token, `revision: 999` → 404, a file name `verify_file` rejects). The
   consumer fix is `any_unparsed_is_failed = True` under **`[inventory]`**; under `[defaults]`
@@ -685,6 +759,40 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
 - **A module named `import` works** (ansible-test sanity and AnsiballZ both load it by path)
   even though it is a Python keyword; it cannot be imported with a plain `import` statement,
   which nothing needs.
+- **The release gate counts only push runs on `main`.** A pull request's CI doesn't count. A PR
+  head that came in by merge commit is on `main`, but its only runs are pull_request runs, so the
+  gate refuses it ("no push run"); the merge commit's own push run is what counts. A squash-merged
+  PR's head is not on `main` at all ("diverged"; release PR #56's head c9babdc, for one). Manual
+  runs release `main`'s head only, and a manual run started on any other branch fails at the
+  gate. When a manual run finds `main`'s CI still running, the gate waits up to 20 minutes, then
+  fails; the release run after that CI run releases it.
+- **A new required check must run on push to `main`**, or every release fails at the gate with
+  "is not a job in any push run". So no PR-only workflow and no `paths:` filter for a workflow
+  that holds a required check (all five are `CI` jobs, and `CI` runs on every push to `main`).
+  A job that is skipped on push would still count (below). The gate reads today's rules, so add
+  a check to the ruleset only once `main`'s latest push run has that job; until the next merge,
+  manual runs fail otherwise.
+- **`main`'s push run is deleted after 90 days.** Since 2026-10-01 GitHub's Actions retention
+  covers workflow runs and checks too, and 90 days is the most a public repository can keep (this
+  one is set to 90). So a manual run about 90 days after the last merge fails at the gate with
+  "no push run on main". Nothing is released, which is correct, but the run is red. Any merge to
+  `main` gives the gate a fresh run. This is why `release.yml` has no weekly run: in a quiet
+  repository it would fail every week.
+- **A required check whose job was skipped on the push run counts as passing.** That is GitHub's
+  own rule for required checks: a job skipped by its `if:` reports success. None of the five is
+  skipped on push today. So a merged change that skips required jobs on push passes the gate too.
+  Like any merged change that weakens CI, catching it is code review's job, not the gate's.
+- **While the gate waits, a third release trigger cancels the pending run.** A release run holds
+  the `release` concurrency group from start to finish, and the gate's wait (only a manual run
+  that finds `main`'s CI still running waits, up to 20 minutes, `--wait 1200`) makes that window
+  longer. GitHub keeps one pending run per group (the default `queue: single`), so a third trigger
+  in that window cancels the pending run and takes its place. Nothing wrong is released, but no
+  weekly run heals it here: the run that took its place releases its own, later commit, and a
+  manual run from `main` releases `main`'s head.
+- **A manual run started on another branch runs that branch's `release.yml`**, with its
+  `contents: write`. The gate fails it ("releases run from main only") as long as that branch's
+  file still has the gate; nothing in the repository stops a branch whose file doesn't. A
+  main-only environment would stop only a file that still names it (TODO).
 
 ## TODO (phase 4 and leftovers, see the plan)
 - Phase 1/2 leftovers: OIDC is a stub that has never run against a real provider (set the
@@ -705,6 +813,13 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   lookup since issue #43). The unbounded list also loads every variable (`load_snapshot`)
   only to drop them.
 - Release: no container image is published (compose builds from the checkout).
+- Release: `release.yml`'s release job has no environment (it needs no secret), which is Chris's
+  setting. A main-only environment `release` (deployment branches: `main`), then a PR that adds
+  `environment: release` to the job, would also stop a manual run on another branch whose
+  `release.yml` dropped the gate but still names the environment. It can't stop a file that drops
+  both, and any branch can run a workflow of its own with `contents: write`, so it guards against
+  mistakes, not against someone who can push. Create the environment before that PR: a job that
+  names a missing environment creates it, unprotected.
 - Render cost is not bounded: a template like `{{ 'a' * 10**9 }}` (Jinja's sandbox caps
   `range`, not string repetition) allocates that much in the API process. Any viewer can send
   one. Needs a per-render time/memory limit (a subprocess) or a size check on results.

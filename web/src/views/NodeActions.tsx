@@ -4,6 +4,7 @@ import { ImpactSummary } from "../components";
 import { NodePicker, NON_HOST_KINDS } from "../NodePicker";
 import type { DeleteResult, InvNode, MoveResult, WriteResult } from "../types";
 import { CHILD_KINDS } from "../types";
+import { parseVars, VarsArea } from "./BulkVars";
 
 type Mode = "child" | "move" | "delete" | null;
 
@@ -30,6 +31,7 @@ export function NodeActions(props: {
   const [mode, setMode] = useState<Mode>(null);
   const [name, setName] = useState("");
   const [kind, setKind] = useState("");
+  const [vars, setVars] = useState("");
   const [parentPath, setParentPath] = useState("");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,6 +46,7 @@ export function NodeActions(props: {
     setProblem("");
     setName(m === "move" ? node.name : "");
     setKind("");
+    setVars("");
     setParentPath(m === "move" ? parentOf(node.path) : "");
     setPreview(null);
     setMovePreview(null);
@@ -63,12 +66,22 @@ export function NodeActions(props: {
       setProblem("Names are letters, digits, '_' and '-' only.");
       return;
     }
+    let initial: Record<string, unknown> = {};
+    if (mode === "child") {
+      try {
+        initial = parseVars(vars);
+      } catch (err) {
+        setProblem((err as Error).message);
+        return;
+      }
+    }
     setBusy(true);
     setProblem("");
     try {
       if (mode === "child") {
         const body: Record<string, unknown> = { parent_id: node.id, name };
         if (kind) body.kind = kind;
+        if (Object.keys(initial).length > 0) body.vars = initial;
         const r = await api<WriteResult & { node: InvNode }>("/api/v1/nodes", { method: "POST", body, ifMatch: revision });
         props.onDone(r.node.path, `Created ${r.node.path} (${r.node.kind}): revision ${r.revision}.`);
       } else if (mode === "move" && movePreview === null) {
@@ -129,6 +142,7 @@ export function NodeActions(props: {
       {mode !== null && (
         <form className="editor" onSubmit={run} onKeyDown={(e) => e.key === "Escape" && setMode(null)} aria-label={mode === "child" ? "Add a child node" : mode === "move" ? "Move or rename" : "Delete node"}>
           {mode === "child" && (
+            <>
             <div className="editor-head">
               <label>
                 Name <input value={name} onChange={(e) => setName(e.target.value.trim())} required autoFocus aria-label="Child name" />
@@ -145,6 +159,11 @@ export function NodeActions(props: {
                 </select>
               </label>
             </div>
+            <label>
+              Variables to start with (YAML, optional)
+              <VarsArea label="Child variables" value={vars} onChange={setVars} rows={Math.min(12, Math.max(3, vars.split("\n").length + 1))} placeholder="http_port: 8080" />
+            </label>
+            </>
           )}
           {mode === "move" && (
             <>

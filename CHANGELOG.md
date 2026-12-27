@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Added
+- **Web UI: a Map page.** The inventory drawn as a clickable map, one column per level, with the
+  hosts below and the variables set at each group (groups blue, hosts orange, also in the tree); the selected node's page is under it. Backed
+  by the new `GET /api/v1/nodes/{id-or-path}/map?offset=&limit=` (viewer): a node and a page of
+  its children with counts, 0.13 s for the root of 100k hosts on PostgreSQL.
+- **Web UI: a Settings page with themes.** Light, dark or system, eight themes, and custom colors
+  for the top bar, buttons, groups and hosts, shareable as one line. Saved with the account:
+  `PUT /api/v1/auth/me/look` (any role, your own only; audited as `user.look`, no revision), read
+  back in `GET /api/v1/auth/me` (`look`). Migration `0010` adds the nullable column
+  `user_account.look`; it runs when the API starts, and upgrading needs nothing else. The UI now
+  needs a browser with CSS `light-dark()` (Chrome 123, Firefox 120, Safari 17.5 or newer).
+- **Web UI: "Add group_vars" / "Add host_vars"**: paste a YAML block onto a node, preview the hosts
+  it changes, and set every key in one revision. "Add child" takes initial variables the same way.
+- **Web UI: suggestions for variable names and values** in the variable editor (nodes and profiles),
+  "Add group_vars" and "Add child": names in use or declared, then the values nodes and profiles
+  already set for that name, most used first. Backed by the new `GET /api/v1/vars/keys` and
+  `GET /api/v1/vars/values?key=` (viewer).
+- **Web UI: the tree works like a file manager.** Folder and host icons, guide lines, a larger arrow,
+  double-click to open or close a group, groups before hosts; a group's page lists its contents and
+  has a clickable path.
+- **`ansible -i plugin.py`: an executable inventory script** (`inventory/plugin.py`). One file,
+  Python standard library only, for controllers without the collection. Same export, groups,
+  variables and ETag store as the `db` plugin; settings come from the environment (`AIS_URL`,
+  `AIS_TOKEN`, and `AIS_SUBTREE`, `AIS_REVISION`, `AIS_GROUP_SEPARATOR`, `AIS_EMIT_TAGS`,
+  `AIS_TIMEOUT`, `AIS_VALIDATE_CERTS`, `AIS_ETAG_STORE`). It needs its executable bit.
+
+### Changed
+- **Release automation: only a commit that passed CI on `main` is released.** `release.yml` now
+  runs after `CI` succeeds on a push to `main` (a merge) instead of on the push itself, and on
+  demand from `main`. Its new `gate` job (`.github/ci/ci-green.sh`, a read-only token, no secret)
+  fixes the one commit to release (the CI run's commit, or `main`'s head for a manual run),
+  requires it on `main`, and requires every status check that `main`'s ruleset requires to have
+  passed in that commit's push run. The release job then builds, tags and releases exactly that
+  commit. A tag `v<version>` without a release now fails the run instead of being built from the
+  tag's tree (every tag up to v0.4.1 has its release). CI's `collection` job runs the gate's
+  offline tests (`.github/ci/ci-green-test.sh`). Nothing else changes: no new version, and the
+  collection, server and UI are untouched.
+
 ## 0.4.1 — 2026-11-06
 
 Small follow-ups to 0.4.0 (issues #43 in part, #47, #49, #50). No migrations, no API or

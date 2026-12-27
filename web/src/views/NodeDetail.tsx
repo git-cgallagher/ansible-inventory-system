@@ -3,9 +3,11 @@ import { api, ApiError, errorText } from "../api";
 import { ImpactSummary, Notice, Provenance, Spinner, StrategyBadge, Value } from "../components";
 import { useApp } from "../context";
 import { href } from "../router";
-import type { InvNode, ProfileRow, RenderResult, WriteResult } from "../types";
+import type { ImportResult, InvNode, ProfileRow, RenderResult, WriteResult } from "../types";
 import { SYNTHETIC_KEYS, canEdit } from "../types";
 import { same } from "../value";
+import { BulkVars } from "./BulkVars";
+import { Contents } from "./Contents";
 import { NodeActions } from "./NodeActions";
 import { VarEditor } from "./VarEditor";
 
@@ -20,13 +22,26 @@ type Msg = { kind: "ok" | "warn" | "error"; text: string } | null;
 /** One node: its own variables and everything it inherits, all read from one
  * `POST /render {path, template: false}` so values and the revision shown are consistent
  * (renders are read-only; snapshots are written by the server's background pass). */
-export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: (path: string, message: string) => void }) {
+export function NodeDetail({
+  node,
+  onStructure,
+  onValues,
+  from = "tree",
+}: {
+  node: InvNode;
+  onStructure: (path: string, message: string) => void;
+  /** After a write that kept the structure (values, profiles), or someone else's (a stale 409). */
+  onValues?: () => void;
+  /** The page this is shown on; the head links to the other one. */
+  from?: "tree" | "map";
+}) {
   const { session, defs } = useApp();
   const editable = canEdit(session.role);
   const [data, setData] = useState<RenderResult | null>(null);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [bulk, setBulk] = useState(false); // the "Add group_vars" form
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [removal, setRemoval] = useState<WriteResult | null>(null); // the dry run of removing confirmDelete
 
@@ -51,6 +66,7 @@ export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: 
         text: `Someone else changed the inventory: this page showed revision ${e.stale.expected}, the server is at ${e.stale.current}. The latest values are loaded; check them and apply your change again.`,
       });
       load();
+      onValues?.();
       return true;
     }
     setMsg({ kind: "error", text: `Refused: ${errorText(e)}` });
@@ -71,6 +87,16 @@ export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: 
           : { kind: "ok", text: `Saved ${key}: revision ${r.revision}.` },
     );
     load();
+    onValues?.();
+  };
+
+  const onBulkSaved = (r: ImportResult) => {
+    setBulk(false);
+    const text = r.changed ? `Set ${r.variables_set} variable(s) on ${node.path}: revision ${r.revision}.` : `No change: every value was already set (revision ${r.revision}).`;
+    const hints = (r.warnings ?? []).map((w) => w.message);
+    setMsg(r.changed && hints.length > 0 ? { kind: "warn", text: `${text} ${hints.join(" ")}` } : { kind: "ok", text });
+    load();
+    onValues?.();
   };
 
   const varUrl = (key: string) => `/api/v1/nodes/${node.id}/vars/${encodeURIComponent(key)}`;
@@ -97,6 +123,7 @@ export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: 
       const r = await api<WriteResult>(varUrl(key), { method: "DELETE", ifMatch: removal.revision });
       setMsg({ kind: "ok", text: `Removed ${key} from ${node.path}: revision ${r.revision}.` });
       load();
+      onValues?.();
     } catch (e) {
       onWriteError(e);
     }
@@ -111,6 +138,7 @@ export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: 
   // Own = set on this node itself; a profile's value applied here is inherited-like (its provenance says so).
   const ownEntry = (k: string) => (data.provenance[k] ?? []).find((c) => c.path === node.path && !c.profile);
   const own = keys.filter((k) => ownEntry(k));
+  const what = node.kind === "host" ? "host_vars" : "group_vars";
   const inherited = keys.filter((k) => !ownEntry(k));
 
   return (
@@ -133,6 +161,9 @@ export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: 
           <span className="rev" title="Writes from this page are based on this revision (If-Match)">
             revision {data.revision}
           </span>
+          <a className="button secondary" href={href(from === "map" ? "tree" : "map", { path: node.path })}>
+            {from === "map" ? "Show in tree" : "Show on map"}
+          </a>
           <a className="button secondary" href={href("render", node.kind === "host" ? { host: node.name } : { path: node.path })}>
             Render
           </a>
@@ -158,15 +189,25 @@ export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: 
         </details>
       )}
 
+      {from === "tree" && node.kind !== "host" && <Contents node={node} />}
+
       <section aria-labelledby="own-title">
         <div className="section-head">
           <h2 id="own-title">Variables set here</h2>
-          {editable && !editing && (
-            <button type="button" onClick={() => setEditing({ key: null, value: "" })}>
-              Add variable
-            </button>
+          {editable && !editing && !bulk && (
+            <span className="inline">
+              <button type="button" className="secondary" onClick={() => setBulk(true)}>
+                Add {what}
+              </button>
+              <button type="button" onClick={() => setEditing({ key: null, value: "" })}>
+                Add variable
+              </button>
+            </span>
           )}
         </div>
+        {bulk && (
+          <BulkVars node={node} own={Object.fromEntries(own.map((k) => [k, ownEntry(k)!.value]))} revision={data.revision} onSaved={onBulkSaved} onError={onWriteError} onCancel={() => setBulk(false)} />
+        )}
         {editing && editing.key === null && (
           <VarEditor node={node} keyName={null} presetKey={editing.preset} initial={editing.value} revision={data.revision} onSaved={onSaved} onError={onWriteError} onCancel={() => setEditing(null)} />
         )}
@@ -263,7 +304,7 @@ export function NodeDetail({ node, onStructure }: { node: InvNode; onStructure: 
       </section>
 
       {node.kind !== "host" && (
-        <NodeProfiles node={node} attached={data.profiles?.[node.path] ?? []} revision={data.revision} editable={editable} onDone={(text) => { setMsg({ kind: "ok", text }); load(); }} onError={onWriteError} />
+        <NodeProfiles node={node} attached={data.profiles?.[node.path] ?? []} revision={data.revision} editable={editable} onDone={(text) => { setMsg({ kind: "ok", text }); load(); onValues?.(); }} onError={onWriteError} />
       )}
 
       <section aria-labelledby="inh-title">

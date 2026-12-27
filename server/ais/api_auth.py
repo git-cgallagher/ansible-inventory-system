@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -86,7 +86,48 @@ def logout(principal: Principal = Depends(current_principal), session: Session =
 
 @router.get("/auth/me")
 def me(principal: Principal = Depends(current_principal)) -> dict[str, Any]:
-    return {"user": _user_out(principal.user), "role": principal.role.value, "token": _token_out(principal.token) if principal.token else None}
+    return {"user": _user_out(principal.user), "role": principal.role.value, "token": _token_out(principal.token) if principal.token else None, "look": principal.user.look}
+
+
+HexColor = Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")]
+
+
+class LookColors(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bar: HexColor
+    accent: HexColor
+    group: HexColor
+    host: HexColor
+
+
+class Look(BaseModel):
+    """How the web UI looks for one user. The themes themselves live in the UI, so a name it
+    does not know is stored as it is (the UI then shows its default)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["system", "light", "dark"] = "system"
+    theme: str = Field(default="default", pattern=r"^[a-z0-9-]{1,32}$")
+    custom: LookColors | None = Field(default=None, description="The colors of the theme `custom`")
+
+    @model_validator(mode="after")
+    def _custom_has_colors(self) -> Look:
+        if self.theme == "custom" and self.custom is None:
+            raise ValueError("theme 'custom' needs its colors in 'custom'")
+        return self
+
+
+@router.put("/auth/me/look")
+def put_look(req: Look, principal: Principal = Depends(current_principal), session: Session = Depends(get_session)) -> dict[str, Any]:
+    """Replace the caller's own look. Account data, not inventory: any role, no revision and no
+    ``If-Match`` (the last choice wins)."""
+    user = principal.user
+    before, after = user.look, req.model_dump(exclude_none=True)
+    if after != before:
+        user.look = after
+        audit.record(session, actor=principal.actor, action="user.look", target_type="user", target_id=user.email, before=before, after=after)
+    return after
 
 
 # --------------------------------------------------------------------- tokens

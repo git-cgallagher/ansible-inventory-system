@@ -3,15 +3,22 @@ name: release
 # Publishes the collection (collection/ansible_collections/git_cgallagher/inventory) as a
 # GitHub release. It is never published to Ansible Galaxy (owner decision, 2026-11-01).
 #
-# Every push to main reads `version` from the collection's galaxy.yml. When no GitHub release
-# v<version> exists yet, it builds the collection and creates that release with the tarball:
-#   * no tag v<version> yet: the tag is created on this commit;
-#   * the tag already exists (v0.2.0 was tagged by hand): the tarball is built from the tag's
-#     tree, so the release always matches its tag.
+# Runs after every green CI run on main (a merge) and on demand. Whatever the trigger, the gate
+# job first fixes the one commit this run may release and proves it passed CI on main
+# (.github/ci/ci-green.sh): the CI run's commit after CI, main's head for a manual run (which
+# takes no SHA). The release job then reads `version` from that commit's galaxy.yml. When no
+# GitHub release v<version> exists yet, it builds the collection from that commit, tags it
+# v<version> and creates the release with the tarball. It never builds an older tag's tree: a
+# tag v<version> that exists without a release fails the run (AGENTS.md, Release, says how to
+# finish that release by hand).
 # A collection change reaches a release only when its PR bumps `version` in galaxy.yml; merges
 # that don't are a no-op here (with a notice when the collection changed since the tag).
+# No weekly schedule: GitHub deletes workflow runs after 90 days, so in a quiet repository its
+# gate would fail every week.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -23,7 +30,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs before the release job checks out or publishes anything: no
+  # environment, no secret, a read-only token. The release job starts only if
+  # this passes. It fails, with the reason as an error, when the commit isn't on
+  # main or any workflow that holds a check main's rulesets require has no
+  # successful push run on main for it (pull_request runs don't count).
+  gate:
+    # After CI: only for a green run triggered by a push to main (a merge).
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # Seconds once CI has finished. A manual run that finds main's CI still
+    # running waits for it (--wait, 20 minutes), then fails.
+    timeout-minutes: 30
+    permissions:
+      contents: read  # the gate script; compare/<sha>...main
+      actions: read   # the commit's workflow runs and their jobs
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+    steps:
+      # The gate script comes from the same commit as this workflow file
+      # (github.sha), never from the CI run's head_sha once main has moved on.
+      # After a merge, and on every manual run from main, github.sha is
+      # main's head, which is also the commit the gate judges.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: The commit to publish passed CI on main
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          sha=$(.github/ci/ci-green.sh --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" \
+            --event "$GITHUB_EVENT_NAME" --wait 1200 --sha "$RUN_SHA" --run-event "$RUN_EVENT" \
+            --run-head-branch "$RUN_BRANCH" --run-head-repo "$RUN_REPO" --run-conclusion "$RUN_CONCLUSION")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -31,10 +83,23 @@ jobs:
     env:
       COLLECTION: collection/ansible_collections/git_cgallagher/inventory
     steps:
+      # Exactly the commit the gate passed. In a workflow_run job GITHUB_SHA is
+      # main's latest commit, not always the CI run's, so nothing falls back to it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0  # tags
+
+      - name: The checkout is the commit the gate passed
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          head=$(git rev-parse HEAD)
+          if ! [[ $SHA =~ ^[0-9a-f]{40}$ ]] || [ "$head" != "$SHA" ]; then
+            echo "::error::checked out '$head', but the gate passed '$SHA'; nothing published"
+            exit 1
+          fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -58,33 +123,30 @@ jobs:
             fi
             echo "action=none" >> "$GITHUB_OUTPUT"
           elif git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
-            echo "Tag v${version} exists without a release: building it from the tag."
-            echo "action=from-tag" >> "$GITHUB_OUTPUT"
+            # Building the tag's tree would release a commit the gate never judged.
+            echo "::error::Tag v${version} exists, but gh found no release v${version}. This run releases only the commit the gate passed, never a tag's tree. If the release really is missing, create it by hand from the tag or delete the tag (AGENTS.md, Release); nothing published."
+            exit 1
           else
             echo "New version ${version}: tagging this commit."
             echo "action=new" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Check out the tag's tree
-        if: steps.plan.outputs.action == 'from-tag'
-        env:
-          VERSION: ${{ steps.plan.outputs.version }}
-        run: git checkout --quiet "v${VERSION}"
-
       - name: Build the collection
-        if: steps.plan.outputs.action != 'none'
+        if: steps.plan.outputs.action == 'new'
         working-directory: ${{ env.COLLECTION }}
         run: ansible-galaxy collection build --output-path "${RUNNER_TEMP}/dist"
 
       - name: Create the GitHub release
-        if: steps.plan.outputs.action != 'none'
+        if: steps.plan.outputs.action == 'new'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
+          SHA: ${{ needs.gate.outputs.sha }}
         run: |
-          # --target only applies when the tag is new; an existing tag is reused as is.
+          # The plan step found no tag v${VERSION}, so gh creates it on the commit the gate
+          # passed (--target applies only to a new tag).
           gh release create "v${VERSION}" "${RUNNER_TEMP}"/dist/*.tar.gz \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
+            --target "${SHA}" \
             --title "v${VERSION}" \
             --notes "Collection git_cgallagher.inventory ${VERSION} (not on Ansible Galaxy). Install the attached tarball with \`ansible-galaxy collection install <url of the .tar.gz>\`. Server and UI at the same tag. See CHANGELOG.md."

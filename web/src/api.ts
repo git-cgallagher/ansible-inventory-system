@@ -73,6 +73,8 @@ export interface RequestOptions {
   body?: unknown;
   /** Revision the change is based on; sent as `If-Match: "<n>"`. */
   ifMatch?: number;
+  /** Let the request finish when the page is being closed. */
+  keepalive?: boolean;
   /** An array value repeats the parameter (`kind=host&kind=group`). */
   query?: Record<string, string | number | boolean | readonly string[] | null | undefined>;
 }
@@ -91,6 +93,7 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
     method: opts.method ?? "GET",
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    keepalive: opts.keepalive,
   });
   const text = await resp.text();
   let data: unknown = null;

@@ -1,5 +1,8 @@
 import YAML from "yaml";
 
+/** What Ansible accepts as a variable name. */
+export const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 export type Format = "json" | "yaml";
 
 export function formatValue(value: unknown, format: Format): string {
