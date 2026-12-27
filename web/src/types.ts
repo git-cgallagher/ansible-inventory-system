@@ -314,3 +314,60 @@ export interface ImportResult extends WriteResult {
   nodes_created: number;
   variables_set: number;
 }
+
+/** `GET /consolidations`: a value that branches below `target` repeat. */
+export interface Suggestion {
+  key: string;
+  strategy: Strategy;
+  value: unknown;
+  target: string;
+  kind: InvNode["kind"];
+  nodes: number; // nodes that would lose their copy
+  saves: number;
+  hosts: number; // below the target
+  hosts_with_value: number;
+  gaps: number;
+}
+
+export interface Suggestions {
+  revision: number;
+  total: number;
+  suggestions: Suggestion[];
+}
+
+interface PlanNode {
+  path: string;
+  kind: InvNode["kind"];
+  hosts: number;
+}
+
+/** `GET /consolidations/plan`: what moving `value` up to `target` means below it. */
+export interface ConsolidationPlan {
+  revision: number;
+  key: string;
+  strategy: Strategy;
+  target: string;
+  value: unknown;
+  target_value: unknown;
+  writes_target: boolean;
+  current: { value: unknown; from: string } | null;
+  values: { value: unknown; nodes: number }[];
+  sources: PlanNode[];
+  sources_total: number;
+  keeps: (PlanNode & { value: unknown; profile: string | null })[];
+  keeps_total: number;
+  gaps: PlanNode[];
+  gaps_total: number;
+  gap_hosts: number;
+  can_override: boolean;
+  suggest: "inherit" | "override";
+}
+
+/** `POST /consolidations`. */
+export interface ConsolidationResult extends WriteResult {
+  target: string;
+  removed: string[];
+  removed_total: number;
+  inherits: string[];
+  inherits_total: number;
+}

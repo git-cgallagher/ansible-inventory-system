@@ -270,3 +270,13 @@ ol.profiles li { display: flex; gap: 0.5rem; align-items: center; }
 .theme-sample { display: flex; gap: 1rem; align-items: center; padding: 1rem; margin: 0.75rem 0; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 8px; width: max-content; max-width: 100%; }
 .theme-sample .map-card { position: relative; width: 12.25rem; height: 54px; cursor: default; }
 .theme-sample .map-host { height: 32px; }
+
+/* Consolidate: the prompt that moves a repeated value up */
+.consolidate h2, .consolidate h3 { margin: 0; }
+.consolidate h3 { font-size: 13px; margin-top: 0.5rem; }
+.consolidate .hint { margin: 0; }
+.consolidate .gaps label { display: inline-flex; flex-direction: row; align-items: center; gap: 0.3rem; margin-right: 0.75rem; }
+.consolidate .gaps input { width: auto; }
+.consolidate select { width: auto; align-self: flex-start; }
+.filters.choose .inline { flex-wrap: nowrap; }
+.consolidate .gaps textarea { display: block; width: 100%; margin-top: 0.25rem; }

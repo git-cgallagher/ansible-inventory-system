@@ -143,8 +143,9 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   export, drops a no-op (no revision) and records one `import` audit row (`tests/test_cli.py`). A
   new CLI write command does the same.
 - **Every effective write and every auth event leaves exactly one `audit_log` row, in the same
-  transaction** (`ais.audit.record`, after `check_export`). The one multi-row write is a revert:
-  one ordinary row per inverse operation plus one `revert` row, all under its one revision. A refused write (409/422/428) therefore
+  transaction** (`ais.audit.record`, after `check_export`). Two writes leave several rows. A revert:
+  one ordinary row per inverse operation plus one `revert` row, all under its one revision.
+  A consolidation: one ordinary row per value it removes or sets. A refused write (409/422/428) therefore
   leaves none, and a no-op (`PUT` of an unchanged var or definition) leaves none either. The one
   deliberate exception to "raise to refuse": a failed login *returns* its 401 so the row commits.
   `before`/`after` never contain a secret (token plaintext, password hash). New write routes call
@@ -196,6 +197,14 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   `variable_definition` rows (the name); migration 0007 backfilled older rows the same way.
   `GET /audit?key=` without `node` filters on it (`ix_audit_key`). A new row kind about one
   variable sets it the same way, through `audit.row_key`.
+- **A consolidation is ordinary value rows** (`ais.consolidate`, `POST /consolidations`): one
+  `variable.unset` per source, then the target's and the overrides' `variable.set`, all under one
+  revision (like a revert's, more than one row on purpose). So key history and revert work with no
+  new action; never give it a summary row of its own kind. `consolidate.plan` decides what moves,
+  for the GET and the POST alike, and `_suggest_key` counts the same thing in one bottom-up pass:
+  `test_random_trees_hold_the_promise` holds the two together and holds the promise that a
+  `replace` move changes only hosts in `gaps`. A node with a profile that sets the key is never a
+  source of a `replace` key (the profile's value would show through). Fold keys take no overrides.
 - **Change ids** (`X-AIS-Change`, module option `change`, CLI `--change`) are validated in
   `RequestIdMiddleware` (`audit.CHANGE_RE`: 1-64 of `[A-Za-z0-9._:+@-]`, no `ais_` prefix; 400
   otherwise, and the message never contains the value). They are one URL path segment as they
@@ -416,6 +425,12 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   fold, `above_subtree`) and `host_values` (each host's resolved value, `from`/`sources`, counts
   and the `values` distribution), `parse_value`/`Wanted` (the `value=` rule), `canonical`.
   `GET /api/v1/vars` and `/vars/hosts` in `api.py`, `cli._vars` the CLI twin.
+- `server/ais/consolidate.py` — `suggestions(session, subtree=, key=, min_share=)` and
+  `plan(session, key, target, wanted)` → `Plan` (`sources`, `keeps`, `gaps`, `suggest`, `body()`);
+  `api_consolidate.py` — the three `/consolidations` routes and the write. Tests:
+  `tests/test_consolidate.py`. UI: `views/Consolidate.tsx` (`#/consolidate[?key=&target=&value=]`,
+  `value` as JSON), "move up" and the after-save offer (`repeatedAbove`, two levels up only) in
+  `NodeDetail`; `e2e/z-consolidate.spec.ts`.
 - `server/ais/nodesearch.py` — `search(session, q, kinds=, subtree=, revision=, limit=)`: the
   pickers' lookup behind `GET /api/v1/nodes?q=` (tiers exact name, name prefix, path prefix,
   name substring, path substring; each one `ILIKE … ORDER BY path LIMIT n`, run only while the

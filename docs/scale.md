@@ -211,6 +211,14 @@ the subtree. `ais.nodemap.node_map` called directly (no HTTP) on PostgreSQL 16, 
 tree from `bench/generate.py` after `ANALYZE`, median of 5: root 130 ms, a business (25,200
 hosts) 34 ms, a tier (8,400) 15 ms, a datacenter (1,680) 6 ms, deeper groups 4-5 ms.
 
+### Consolidation (2026-12-27)
+
+`ais.consolidate` called directly (no HTTP) on PostgreSQL 16, the same tree after `ANALYZE`, median
+of 3. Suggestions for every variable of the whole tree: 9.4 s, mostly loading it (239,751 values);
+for one variable (`app_port`): 3.1 s; for a datacenter (1,680 hosts), every variable: 0.15 s. The
+plan for `app_port` up to `all`: 3.8 s; up to a datacenter: 0.05 s. So `subtree` or a lower target
+is the lever, and the offer after a save looks only two levels up.
+
 ### Node lookup (2026-11-05, issue 27)
 
 The UI's host and path pickers used to download every node (`GET /api/v1/nodes`) and filter

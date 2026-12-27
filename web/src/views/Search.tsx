@@ -154,6 +154,12 @@ export function SearchView({ params }: { params: URLSearchParams }) {
           <p>
             <code>{nodes.key}</code> <StrategyBadge name={nodes.key} />
             {!nodes.declared && <span className="muted"> (not declared: plain replace)</span>}
+            {nodes.total > 1 && (
+              <>
+                {" · "}
+                <a href={href("consolidate", { key: nodes.key })}>consolidate</a>
+              </>
+            )}
             {canEdit(session.role) && (
               <>
                 {" · "}

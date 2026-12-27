@@ -1082,6 +1082,46 @@ How to read the answers:
   `revision=`. `subtree=` keeps the rows whose recorded path (at the time of the write) is at or
   below it.
 
+### Move a repeated value up
+
+When `dc1` and `dc2` both set `timezone: UTC`, the value belongs on `prod`. The **Consolidate**
+page finds such values and moves one up. A node's page has **move up** beside each variable, and
+when a value you save there is one its neighbors set too, the page offers the move.
+
+A suggestion needs at least two branches that repeat a value. It must leave fewer places setting
+the variable than now, and at least half of the hosts below the new level must have the value
+already. You can also choose any variable and any level yourself.
+
+**Review** sorts every node below the new level into three groups:
+
+- **Removed from**: nodes that set exactly this value. They inherit it afterwards, so their hosts
+  see no change.
+- **Keep their own value**: nodes that set something else, and nodes where an attached profile
+  sets the variable too (without the node's own value, the profile's would take over).
+- **Branches without it**: nothing sets the variable there, so they would start inheriting the
+  value. Choose **inherit** or **override** for each. If they get a different value today, the
+  suggestion is an override that keeps it. If they have none, the suggestion is to inherit,
+  because Ansible cannot unset a variable: a branch that must not have this value needs another one.
+
+**Preview** lists the hosts that change, and **Confirm move** writes everything as one revision. To
+undo it, revert that revision.
+
+Variables that add up (`merge`, `append`, `unique_append`) have no override: everything below the
+new level gets the value, on top of what it adds itself. The page says so, and it suggests such a
+variable only when every branch already starts with the same contribution.
+
+```bash
+curl -s -H "Authorization: Bearer $AIS_TOKEN" 'http://127.0.0.1:8000/api/v1/consolidations?key=timezone'
+curl -s -H "Authorization: Bearer $AIS_TOKEN" \
+  'http://127.0.0.1:8000/api/v1/consolidations/plan?key=timezone&target=all.commercial.prod'
+# what would it do? (no If-Match needed; writes nothing; drop dry_run and add If-Match to do it)
+curl -s -X POST -H "Authorization: Bearer $AIS_TOKEN" -H 'Content-Type: application/json' \
+  http://127.0.0.1:8000/api/v1/consolidations -d '{"key": "timezone", "target": "all.commercial.prod",
+  "overrides": [{"path": "all.commercial.prod.dc3", "value": "CET"}], "dry_run": true}'
+```
+
+A branch you give no override inherits the value; the answer lists those as `inherits`.
+
 ### Undo a change
 
 **Name your changes.** Send a change id with every write of one change: a ticket or change

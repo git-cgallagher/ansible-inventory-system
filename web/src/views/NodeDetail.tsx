@@ -7,6 +7,7 @@ import type { ImportResult, InvNode, ProfileRow, RenderResult, WriteResult } fro
 import { SYNTHETIC_KEYS, canEdit } from "../types";
 import { same } from "../value";
 import { BulkVars } from "./BulkVars";
+import { repeatedAbove } from "./Consolidate";
 import { NodeActions } from "./NodeActions";
 import { VarEditor } from "./VarEditor";
 
@@ -38,6 +39,7 @@ export function NodeDetail({
   const editable = canEdit(session.role);
   const [data, setData] = useState<RenderResult | null>(null);
   const [error, setError] = useState("");
+  const [repeated, setRepeated] = useState<{ key: string; value: unknown; target: string; nodes: number } | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [bulk, setBulk] = useState(false); // the "Add group_vars" form
@@ -72,6 +74,13 @@ export function NodeDetail({
     return true;
   };
 
+  /** The value just saved may now be one that several branches repeat: offer to move it up. */
+  const offerMoveUp = async (key: string, value: unknown) => {
+    setRepeated(null);
+    const found = await repeatedAbove(node.path, key, value);
+    if (found) setRepeated({ key, value, ...found });
+  };
+
   const onSaved = (key: string, r: WriteResult) => {
     setEditing(null);
     const hint = r.warnings?.find((w) => w.key === key);
@@ -85,6 +94,7 @@ export function NodeDetail({
             }
           : { kind: "ok", text: `Saved ${key}: revision ${r.revision}.` },
     );
+    if (r.changed) offerMoveUp(key, (r as WriteResult & { value: unknown }).value);
     load();
     onValues?.();
   };
@@ -181,6 +191,13 @@ export function NodeDetail({
         </Notice>
       )}
 
+      {repeated && (
+        <Notice kind="ok" onClose={() => setRepeated(null)}>
+          {repeated.nodes} nodes under {repeated.target} now set {repeated.key} to the same value.{" "}
+          <a href={href("consolidate", { key: repeated.key, target: repeated.target, value: JSON.stringify(repeated.value) })}>Set it once on {repeated.target}?</a>
+        </Notice>
+      )}
+
       {Object.keys(node.meta ?? {}).length > 0 && (
         <details className="meta">
           <summary>meta</summary>
@@ -244,6 +261,11 @@ export function NodeDetail({
                       <a className="small" href={href("search", { key: k })} aria-label={`Where is ${k} set`} title="Every node that sets this key and every host's value">
                         where set
                       </a>
+                      {editable && node.kind !== "all" && (
+                        <a className="small" href={href("consolidate", { key: k, target: node.path.slice(0, node.path.lastIndexOf(".")), value: JSON.stringify(mine) })} aria-label={`Move ${k} up`} title="Set it on the parent instead, for everything below it">
+                          move up
+                        </a>
+                      )}
                       {editable && (
                         <>
                           <button type="button" className="small" onClick={() => setEditing({ key: k, value: mine })} aria-label={`Edit ${k}`}>
