@@ -477,6 +477,17 @@ limiter), locking (428/409), temporal writes, move/rename, tags, schema enforcem
 (dry run, no-op), the audit log, render errors, snapshots/diff and the plugin's 304
 revalidation.
 
+The end-to-end suite (`e2e/`, about four minutes) uses the product from outside: `ais serve` in its
+own process, the collection built and installed from its tarball, and real `ansible-playbook` runs
+through both the `db` plugin and `plugin.py`. It compares random inventories with a plain Ansible YAML
+inventory, checks each module's `--check` against what Ansible then sees, and covers rollouts with
+rollback, parallel writers, a killed server, the roles on every route, and malformed input:
+
+```bash
+cd e2e && ../.venv/bin/python -m pytest -q
+AIS_E2E_ANSIBLE_BIN=/path/to/other-venv/bin ../.venv/bin/python -m pytest -q   # another ansible-core as the controller
+```
+
 The web UI has a Playwright smoke test (sign in, keyboard tree, inherited values, an edit
 that hits and recovers from a 409, render, diff, audit, a deep link; then add, move and delete
 a node with the key history surviving the move, a schema-checked definition, a tag, a token; deleting a

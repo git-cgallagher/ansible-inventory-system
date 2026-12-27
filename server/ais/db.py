@@ -19,6 +19,7 @@ import pathlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from fastapi import Depends
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -138,6 +139,13 @@ def session_scope() -> Iterator[Session]:
 
 
 def get_session() -> Iterator[Session]:
-    """FastAPI dependency."""
+    """FastAPI dependency. Routes use it as ``DbSession``, never as ``Depends(get_session)``."""
     with session_scope() as s:
         yield s
+
+
+# ``scope="function"`` commits **before** the response is sent. FastAPI's default runs the code
+# after ``yield`` once the client has its answer: a write was acknowledged before it was
+# committed, so a client that wrote again at once met a stale revision, a kill in between lost
+# an acknowledged write, and a failing commit still answered 200.
+DbSession = Depends(get_session, scope="function")

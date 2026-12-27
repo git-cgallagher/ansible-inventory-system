@@ -398,6 +398,50 @@ def test_already_reverted(editor, session, built):  # noqa: F811
     assert d["error"] == "already reverted" and d["reverted_by"] == [undone]
 
 
+def test_a_reused_change_id_reverts_only_what_is_still_live(editor, session, built):  # noqa: F811
+    """A rollout rolled back and run again under the same id: the second revert undoes the
+    second run (it answered "already reverted" and left it live)."""
+    path, rev = f"/api/v1/nodes/{EAST}", built
+    node = editor.get(path).json()["id"]
+    change = {"X-AIS-Change": "CHG-7"}
+
+    def run(rev, value):
+        return editor.put(f"/api/v1/nodes/{node}/vars/again", json={"value": value}, if_match=rev, headers=change).json()["revision"]
+
+    def undo(rev, **body):
+        return editor.post("/api/v1/changes/CHG-7/revert", json=body, if_match=rev)
+
+    first = run(rev, "one")
+    undone = undo(first).json()
+    second = run(undone["revision"], "two")
+    assert undo(second, dry_run=True).json()["reverted"] == [second]
+    r = undo(second)
+    assert r.status_code == 201 and r.json()["reverted"] == [second]
+    assert "again" not in editor.get(path).json()["vars"]
+    again = undo(r.json()["revision"])
+    assert again.status_code == 409 and again.json()["detail"]["error"] == "already reverted"
+    assert again.json()["detail"]["reverted_by"] == [undone["revision"], r.json()["revision"]]
+    # a reverted revert puts its revisions back to "not reverted"
+    redo = _revert(editor, r.json()["revision"], r.json()["revision"]).json()["revision"]
+    assert editor.get(path).json()["vars"]["again"] == "two"
+    detail = undo(redo).json()["detail"]
+    assert detail["error"] != "already reverted" and detail["conflicts"]  # refused out loud, never skipped
+
+
+def test_reverting_a_revert_that_deleted_a_group_and_its_hosts(editor, session, built):  # noqa: F811
+    """The inverse of the group's delete restores its hosts too; their own deletes, in the same
+    revision, were then refused ("exists now")."""
+    change = {"X-AIS-Change": "CHG-8"}
+    rev = editor.post("/api/v1/nodes", json={"parent_path": EAST, "name": "redo"}, if_match=built, headers=change).json()["revision"]
+    for name in ("redo-01", "redo-02"):
+        rev = editor.post("/api/v1/nodes", json={"parent_path": f"{EAST}.redo", "name": name, "kind": "host"}, if_match=rev, headers=change).json()["revision"]
+    before = editor.get("/api/v1/tree").json()
+    undone = editor.post("/api/v1/changes/CHG-8/revert", json={}, if_match=rev).json()["revision"]
+    r = _revert(editor, undone, undone)
+    assert r.status_code == 201, r.text
+    assert editor.get("/api/v1/tree").json() == before
+
+
 # -------------------------------------------------------------------- refusals
 
 

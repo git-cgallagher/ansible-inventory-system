@@ -35,6 +35,14 @@
   variables and ETag store as the `db` plugin; settings come from the environment (`AIS_URL`,
   `AIS_TOKEN`, and `AIS_SUBTREE`, `AIS_REVISION`, `AIS_GROUP_SEPARATOR`, `AIS_EMIT_TAGS`,
   `AIS_TIMEOUT`, `AIS_VALIDATE_CERTS`, `AIS_ETAG_STORE`). It needs its executable bit.
+- **Tests: an end-to-end suite** (`e2e/`, CI job `e2e`). It runs the product as its users do: `ais
+  serve` in its own process, the collection built and installed from its tarball, and real
+  `ansible-playbook` runs through the `db` plugin and `plugin.py`. It compares random inventories with the
+  same tree as a plain Ansible YAML inventory, checks every module's `--check` against what
+  Ansible then sees, and covers rollouts with rollback, parallel writers, a killed server, every
+  route's roles, and malformed input, on SQLite, on PostgreSQL and with ansible-core 2.18 as the
+  controller. It found the bugs listed under Fixed.
+- **`POST /render` (and `ais render`) answer `group_names`**, the groups Ansible gives the host.
 - **README: screenshots of the web UI** (Map, Tree, Render, suggestions, "Add group_vars",
   Consolidate and themes), taken on the example tree.
 
@@ -49,6 +57,28 @@
   tag's tree (every tag up to v0.4.1 has its release). CI's `collection` job runs the gate's
   offline tests (`.github/ci/ci-green-test.sh`). Nothing else changes: no new version, and the
   collection, server and UI are untouched.
+- **The server needs FastAPI 0.121 or newer** (was 0.115), for the first fix below.
+
+### Fixed
+- **A write was answered before it was committed.** The client had its 200 while the transaction
+  was still open: its next write could be refused as stale, a crash in between lost a write
+  already reported as done, and a failing commit still answered 200. Every request now commits
+  first.
+- **Reverting a change id that had been reverted before did nothing.** When a rollout was rolled
+  back and run again under the same change id, the second revert answered `already reverted`; the
+  `revert` module reported success and left the second run live. It now undoes the revisions of
+  the change that are still in effect.
+- **Reverting a revert that had removed a group with hosts was refused** ("exists now").
+- **Writing `true` over `1` (or `false` over `0`) was dropped as "no change"**, by the API, `ais import`,
+  reverts and the modules, also inside lists and mappings.
+- **The render's `group_names` left out tag groups.** `'tier_prod' in group_names` rendered false
+  and was true in the playbook.
+- **The render showed a stored `inventory_revision` on `all`** where a playbook gets the real one.
+- **A malformed import is refused with a reason** (422, or one line from `ais import`) instead of a
+  500 or a traceback: `hosts:` as a list, an unknown `kind`, a YAML date, a numeric host name and
+  the like. Re-importing a mapping with numeric keys is a no-op now.
+- **Values JSON or PostgreSQL cannot hold are refused** (422): NaN, Infinity, a NUL character, half
+  a surrogate pair. SQLite stored them and PostgreSQL answered 500.
 
 ## 0.4.1 — 2026-11-06
 

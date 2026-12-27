@@ -311,6 +311,15 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   PostgreSQL). The revision's `source` is the client's (`api`/`ui`/`module`/`cli`), not the
   importer's `import`.
 
+- **Commit before the answer.** Routes take the session as `DbSession` (`ais.db`, `scope="function"`),
+  never `Depends(get_session)`: FastAPI's default scope commits after the response is sent
+  (`tests/test_commit_order.py`).
+- **"Did this value change?" is `schema.same_value`** (server) and `client.same_value` (modules), never
+  `==`: `1 == True`. They treat `1` and `1.0` as equal because SQLite stores `1.0` as `1`. Values go
+  through `schema.json_value` before they are stored (`check_value`, `set_variables`).
+- **Reverting a change id skips its revisions that are already undone** (`revert.pending_of_change`),
+  so an id can be reused after a rollback. `force` takes them all.
+
 ## Repo and CI
 Public repo `git-cgallagher/ansible-inventory-system` (created 2026-11-01; full new-public-repo
 baseline from `~/Code/AGENTS.md`). CI `ci.yml`: job `test` (pytest incl. parity, Python 3.12 +
@@ -319,8 +328,9 @@ baseline from `~/Code/AGENTS.md`). CI `ci.yml`: job `test` (pytest incl. parity,
 `ansible-test sanity`, `ansible-test units` (no server) and the module integration targets
 against a live `ais serve` on SQLite, Python 3.12; the step mints an editor token into the gitignored `integration_config.yml`) and job
 `web` (`npm ci`, `npm run build` = `tsc` + Vite, then the Playwright smoke against `e2e/serve.sh`;
-the report is uploaded on failure). The `image` job builds the UI too (Node stage in the
-Dockerfile). All are required by the "main protection" ruleset (id `26318946`; `collection` and
+the report is uploaded on failure) and job `e2e` (`e2e/`, three runs: SQLite, PostgreSQL,
+ansible-core 2.18 as the controller; not a required check until Chris adds it to the ruleset). The `image` job builds the UI too (Node stage in the
+Dockerfile). All but `e2e` are required by the "main protection" ruleset (id `26318946`; `collection` and
 `web` added 2026-11-01 after their first green runs); the "external contributor review" ruleset means your own PRs merge with
 `gh pr merge --admin` once every check is green. The `test` job runs pytest twice: on SQLite and,
 through a `postgres:16` service, on PostgreSQL (`AIS_TEST_DATABASE_URL`). Work on branches, never push to `main`.
@@ -388,6 +398,11 @@ cd collection/ansible_collections/git_cgallagher/inventory
 ../../../../.venv/bin/ansible-test units --requirements --python 3.14   # tests/unit: module logic against a fake server, no API
 cp tests/integration/integration_config.yml.template tests/integration/integration_config.yml  # url + an EDITOR token of a server holding seed.yml
 ../../../../.venv/bin/ansible-test integration --python 3.14            # all targets; or name one: ... integration node
+# end to end (e2e/; ~4 min): real server processes, the built collection, real playbooks
+cd e2e && ../.venv/bin/python -m pytest -q
+AIS_E2E_ANSIBLE_BIN=/path/to/other-venv/bin ../.venv/bin/python -m pytest -q     # another ansible-core as the controller
+AIS_E2E_DATABASE_URL=postgresql+psycopg://ais:ais@127.0.0.1:55432/ais_e2e ../.venv/bin/python -m pytest -q   # WIPES it; the name must contain e2e
+AIS_E2E_SEEDS="4 5 6 7" ../.venv/bin/python -m pytest -q test_random_trees.py    # other random inventories
 # web UI (Node 22; from web/): build into server/ais/static, which `ais serve` then serves at /
 cd web && npm ci && npm run build
 npm run dev                                            # Vite on :5173, proxies /api + /healthz to ais serve on :8000
@@ -576,6 +591,13 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `e2e/smoke.spec.ts` + `e2e/pickers.spec.ts` (read-only, runs first: the smoke counts
   revisions from 1) + `e2e/z-profiles.spec.ts` (runs last, writes, pins no revision or
   count the smoke can change) + `e2e/serve.sh` + `playwright.config.ts`.
+- `e2e/` — the end-to-end suite; it never imports the server. `conftest.py`: `Server` (a database, the
+  `ais` command, a server process), `Api` (HTTP with one token), `Controller` (an Ansible controller's
+  directory: `run`, `hostvars`, `module` = one ad-hoc call, `play` = one of `playbooks/`, whose task
+  results come back as JSON through `callback_plugins/json_lines_e2e.py`). The shared server's log must
+  hold no traceback. A new module gets a case in `test_rollout.py`'s `CHANGES`; `test_access.py`
+  covers new routes by itself, from the OpenAPI document. Put here only what needs a real process
+  or a real play; the rest belongs in `server/tests`.
 - `server/tests/conftest.py` — `engine` (SQLite or `AIS_TEST_DATABASE_URL`), role tokens,
   `AuthClient` (sends the bearer, `if_match=` kwarg), live `server` + real-plugin helpers.
 
@@ -817,7 +839,15 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   file still has the gate; nothing in the repository stops a branch whose file doesn't. A
   main-only environment would stop only a file that still names it (TODO).
 
+- **SQLite's JSON column has numeric affinity**: a bare `1.0` comes back as `1`, and an integer beyond 64
+  bits as a rounded float. PostgreSQL keeps both. Inside a list or mapping they are text and safe.
+
 ## TODO (phase 4 and leftovers, see the plan)
+- Found by the end-to-end suite, not fixed: an unknown key in an import (`var:` for `vars:`) is
+  ignored without a word; `ansible_group_priority` on a group shows in the render although Ansible
+  consumes it; a value of the form `{"__ansible_vault": …}` or `{"__ansible_unsafe": …}` is decoded by
+  Ansible from `plugin.py` but stays a mapping from the `db` plugin; an id or revision beyond 64 bits
+  in a URL is a 500.
 - Phase 1/2 leftovers: OIDC is a stub that has never run against a real provider (set the
   four `AIS_OIDC_*`/`AIS_SECRET_KEY` vars and test before relying on it); the login limiter is per process (a
   multi-worker deployment multiplies the limits); `token.rejected` rows are not rate limited, so

@@ -61,7 +61,10 @@ class ImportError_(ValueError):
 
 def infer_kind(depth: int, declared: str | None) -> NodeKind:
     if declared:
-        return NodeKind(declared)
+        try:
+            return NodeKind(declared)
+        except ValueError:
+            raise ImportError_(f"unknown kind {declared!r} (one of {', '.join(k.value for k in LEVEL_ORDER)})") from None
     if depth >= len(LEVEL_ORDER) - 1:
         return NodeKind.group
     return LEVEL_ORDER[depth]
@@ -125,8 +128,9 @@ def tag_conflict_error(session: Session, name: str, groups: dict[str, str] | Non
 
 
 def check_name(name: str) -> None:
-    if not NAME_RE.match(name):
-        raise ImportError_(f"invalid node name {name!r}: letters, digits, '_' and '-' only (max 255)")
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        hint = " (quote a number)" if isinstance(name, int) else ""
+        raise ImportError_(f"invalid node name {name!r}: letters, digits, '_' and '-' only (max 255){hint}")
 
 
 # Hard ceiling on a node's ``path`` in UTF-8 bytes, on every backend. On PostgreSQL the
@@ -205,14 +209,30 @@ def get_or_create_node(
     return node
 
 
+def _mapping(value: Any, what: str) -> dict[Any, Any]:
+    """``value`` when it is a mapping (empty for None or an empty list), else a refusal that
+    says where: ``hosts: [web01]`` is a common slip in a hand-written file."""
+    if not value:
+        return {}
+    if not isinstance(value, dict):
+        raise ImportError_(f"{what} must be a mapping, not {type(value).__name__}")
+    return value
+
+
 def set_variables(session: Session, node: Node, values: dict[str, Any], rev: Revision) -> None:
     live = {
         nv.key: nv
         for nv in session.scalars(select(NodeVariable).where(NodeVariable.node_id == node.id, NodeVariable.deleted_rev.is_(None)))
     }
-    for key, value in values.items():
+    for key, value in _mapping(values, f"{node.path}: the variables").items():
+        if not isinstance(key, str) or not key or len(key) > 255:
+            raise ImportError_(f"{node.path}: invalid variable name {key!r}")
+        try:
+            value = schema.json_value(value)
+        except schema.SchemaViolation as exc:
+            raise ImportError_(f"{key} at {node.path}: {exc}") from exc
         current = live.get(key)
-        if current is not None and current.value == value:
+        if current is not None and schema.same_value(current.value, value):
             continue
         if current is not None:
             current.deleted_rev = rev.id
@@ -315,8 +335,12 @@ def import_tree_report(
 
     changed_defs: list[str] = []
     defs_before: dict[str, Any] = {}
-    for name, spec in (data.get("variables") or {}).items():
-        spec = spec or {}
+    for name, spec in _mapping(data.get("variables"), "'variables'").items():
+        if not isinstance(name, str) or not name or len(name) > 255:
+            raise ImportError_(f"invalid variable name {name!r}")
+        spec = _mapping(spec, f"variable {name!r}")
+        if not isinstance(spec.get("description"), str | None):
+            raise ImportError_(f"variable {name!r}: 'description' must be text")
         try:
             strategy = MergeStrategy(spec.get("merge_strategy", "replace"))
         except ValueError as exc:
@@ -448,6 +472,10 @@ def _import_profiles(session: Session, spec: Any, rev: Revision, *, converge: bo
         values = pspec.get("vars") or {}
         if not isinstance(values, dict):
             raise ImportError_(f"profile {name!r}: 'vars' must be a mapping")
+        try:
+            values = {key: schema.json_value(value) for key, value in values.items()}
+        except schema.SchemaViolation as exc:
+            raise ImportError_(f"profile {name!r}: {exc}") from exc
         current = profiles.doc(session, name)
         if not converge:
             if current is None:
@@ -490,25 +518,26 @@ def _import_node(session: Session, root: Node, spec: dict[str, Any], rev: Revisi
     # ("node", node, spec): set the node's vars, then queue its hosts and children.
     # ("child", parent, (name, spec)): create the child, then handle it as a node.
     # ("hosts", node, spec): create the node's hosts once every child subtree is done.
-    stack: list[tuple[str, Node, Any]] = [("node", root, spec or {})]
+    stack: list[tuple[str, Node, Any]] = [("node", root, _mapping(spec, root.path))]
     attachments = 0
     while stack:
         step, node, item = stack.pop()
         if step == "hosts":
-            for host_name, host_vars in (item.get("hosts") or {}).items():
+            for host_name, host_vars in _mapping(item.get("hosts"), f"{node.path}: 'hosts'").items():
                 host = get_or_create_node(session, node, host_name, NodeKind.host, rev)
                 set_variables(session, host, host_vars or {}, rev)
             continue
         if step == "child":
             name, child_spec = item
+            child_spec = _mapping(child_spec, f"{node.path}.{name}")
             kind = infer_kind(node.depth + 1, child_spec.get("kind"))
             node = get_or_create_node(session, node, name, kind, rev, child_spec.get("inventory_name"))
             item = child_spec
         set_variables(session, node, item.get("vars") or {}, rev)
         attachments += _set_profiles(session, node, item, rev)
         stack.append(("hosts", node, item))
-        for child_name, child_spec in reversed(list((item.get("children") or {}).items())):
-            stack.append(("child", node, (child_name, child_spec or {})))
+        for child_name, child_spec in reversed(list(_mapping(item.get("children"), f"{node.path}: 'children'").items())):
+            stack.append(("child", node, (child_name, child_spec)))
     return attachments
 
 

@@ -66,6 +66,11 @@ chain:
   returned: always
   type: list
   elements: str
+group_names:
+  description: The groups Ansible gives the host, tag groups included, sorted (servers after 0.4.1).
+  returned: always
+  type: list
+  elements: str
 rendered:
   description: Resolved variables after Jinja evaluation.
   returned: when template=true

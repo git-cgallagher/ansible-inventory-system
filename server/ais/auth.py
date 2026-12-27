@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ais import audit
-from ais.db import get_session, session_scope
+from ais.db import DbSession, session_scope
 from ais.models import ROLE_RANK, ApiToken, Role, User
 
 TOKEN_PREFIX = "ais_"
@@ -208,7 +208,7 @@ _bearer = HTTPBearer(auto_error=False)
 def current_principal(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> Principal:
     if creds is None or creds.scheme.lower() != "bearer" or not creds.credentials:
         raise HTTPException(401, "bearer token required", headers={"WWW-Authenticate": "Bearer"})

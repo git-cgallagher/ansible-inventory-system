@@ -30,7 +30,6 @@ from sqlalchemy.orm import Session
 from ais import schema
 from ais.models import NAME_RE, Node, NodeKind, Profile, ProfileAttachment, ProfileVariable, Revision
 from ais.resolver import _live_at, profile_source
-from ais.varsearch import canonical
 
 PREFIX = "profile:"  # how keycheck/schema messages name a profile instead of a node path
 
@@ -107,7 +106,7 @@ def changed_keys(before: dict[str, Any] | None, after: dict[str, Any] | None) ->
     """The variables whose value differs between two profile docs (for ``audit_key``)."""
     b = (before or {}).get("vars") or {}
     a = (after or {}).get("vars") or {}
-    return sorted(k for k in set(b) | set(a) if k not in b or k not in a or canonical(b[k]) != canonical(a[k]))
+    return sorted(k for k in set(b) | set(a) if k not in b or k not in a or not schema.same_value(b[k], a[k]))
 
 
 # -------------------------------------------------------------------- writes
@@ -142,7 +141,7 @@ def set_profile(session: Session, rev: Revision, name: str, wanted: dict[str, An
     for key, value in values.items():
         if not isinstance(key, str) or not key or len(key) > 255:
             raise ProfileError(422, f"profile {name!r}: invalid key {key!r}")
-        if check and (key not in current or canonical(current[key].value) != canonical(value)):
+        if check and (key not in current or not schema.same_value(current[key].value, value)):
             try:
                 schema.check_value(session, key, value, label(name))
             except schema.SchemaViolation as exc:
@@ -155,10 +154,10 @@ def set_profile(session: Session, rev: Revision, name: str, wanted: dict[str, An
         session.flush()  # close before reopening: one live row per name
         session.add(Profile(name=name, description=description, created_rev=rev.id))
     for key, nv in current.items():
-        if key not in values or canonical(nv.value) != canonical(values[key]):
+        if key not in values or not schema.same_value(nv.value, values[key]):
             nv.deleted_rev = rev.id
     for key, value in values.items():
-        if key not in current or canonical(current[key].value) != canonical(value):
+        if key not in current or not schema.same_value(current[key].value, value):
             session.add(ProfileVariable(profile=name, key=key, value=copy.deepcopy(value), created_rev=rev.id))
     session.flush()
     return doc(session, name)

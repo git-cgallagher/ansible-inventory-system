@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from ais import audit
 from ais.api_write import check_export, lock_preview, review_keys
 from ais.auth import Principal, require
-from ais.db import get_session
+from ais.db import DbSession
 from ais.locking import IfMatch, check_precondition, etag
 from ais.models import Role
 from ais.resolver import current_revision
@@ -82,7 +82,7 @@ def revert_revision(
     response: Response,
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Undo one revision as one new revision (201): the inverse of each of its audit rows,
     newest first, each recorded as an ordinary audit row, plus one ``revert`` row. Refused:
@@ -100,7 +100,7 @@ def revert_change(
     change: str = Path(max_length=64, description="A change id (X-AIS-Change), e.g. SRE-1234"),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Undo every revision of a change id as one new revision, newest first. The revisions
     of the change never conflict with each other; any other later revision that touched the

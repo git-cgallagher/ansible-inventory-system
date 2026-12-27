@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from ais import __version__, api_auth, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, profiles, varsearch
 from ais.auth import Principal, require
-from ais.db import get_session, init_db
+from ais.db import DbSession, init_db
 from ais.importer import ImportError_, import_tree_report, live_node_by_path
 from ais.locking import check_precondition, etag
 from ais.models import AuditKey, AuditLog, Node, NodeKind, Revision, Role, VariableDefinition
@@ -110,7 +110,7 @@ def export(
     group_separator: str = Query(GROUP_SEP, max_length=4),
     emit_tags: bool = True,
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> Any:
     _check_revision(session, revision)
     rev = revision if revision is not None else current_revision(session)
@@ -139,7 +139,7 @@ def tree(
     hosts: bool = Query(True, description="false leaves the hosts out (a clone inside one inventory)"),
     fmt: str = Query("json", alias="format", pattern="^(json|yaml)$"),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> Any:
     """The tree, or one subtree, in the import format (``POST /import``'s ``tree``, ``ais
     import``'s file) as of ``revision``: nodes with their kinds and own variables, the
@@ -167,7 +167,7 @@ def tree(
 
 
 @app.post("/api/v1/render")
-def render(req: RenderRequest, principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def render(req: RenderRequest, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     if not (req.host or req.path):
         raise HTTPException(422, "host or path is required")
     _check_revision(session, req.revision)
@@ -180,7 +180,7 @@ def render(req: RenderRequest, principal: Principal = viewer, session: Session =
     out["profiles"] = {snap.nodes[nid].path: [name for name, _values in layers] for nid, layers in snap.profiles.items()}
     if req.template:
         hostname = req.host or req.mock_hostname
-        out["rendered"], out["errors"] = render_templates(out["resolved"], facts=req.facts, hostname=hostname, chain=out["chain"])
+        out["rendered"], out["errors"] = render_templates(out["resolved"], facts=req.facts, hostname=hostname, group_names=out["group_names"])
     return out
 
 
@@ -195,7 +195,7 @@ def nodes(
     kind: list[NodeKind] | None = Query(None, description="Lookup: only these kinds (repeat the parameter for several)"),
     limit: int | None = Query(None, ge=1, le=nodesearch.MAX_LIMIT, description=f"Lookup: at most this many nodes (default {nodesearch.DEFAULT_LIMIT})"),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> list[dict[str, Any]]:
     """Without ``q``, ``kind`` and ``limit``: every live node (or every node of ``subtree``)
     in path order, unbounded, as the plugin's callers and scripts expect. With any of them:
@@ -215,7 +215,7 @@ def nodes(
 
 
 @app.get("/api/v1/nodes/{ref}")
-def node(ref: str, principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def node(ref: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """One node with its live variables, by id (any row, deleted included) or by
     path (``all.commercial.prod``, live rows only)."""
     n = session.get(Node, int(ref)) if ref.isdigit() else live_node_by_path(session, ref)
@@ -227,7 +227,7 @@ def node(ref: str, principal: Principal = viewer, session: Session = Depends(get
 
 
 @app.get("/api/v1/nodes/{node_id}/children")
-def children(node_id: int, principal: Principal = viewer, session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+def children(node_id: int, principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     api_write.get_live_node(session, node_id)
     rows = session.scalars(select(Node).where(Node.parent_id == node_id, Node.deleted_rev.is_(None)).order_by(Node.name))
     return [api_write.node_out(n) for n in rows]
@@ -239,7 +239,7 @@ def node_map(
     offset: int = Query(0, ge=0, description="Skip this many children (groups first, then hosts, each by name)"),
     limit: int = Query(nodemap.DEFAULT_LIMIT, ge=1, le=nodemap.MAX_LIMIT, description="At most this many children"),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """A live node (id or path) and one page of its children, each with ``counts``: direct
     ``children``, ``groups`` and ``hosts`` anywhere below, ``vars`` and ``profiles`` set on the
@@ -258,7 +258,7 @@ def node_map(
 
 
 @app.get("/api/v1/nodes/{node_id}/vars/{key}")
-def get_var(node_id: int, key: str, principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def get_var(node_id: int, key: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     n = api_write.get_live_node(session, node_id)
     values = api_write.live_vars(session, n.id)
     if key not in values:
@@ -267,12 +267,12 @@ def get_var(node_id: int, key: str, principal: Principal = viewer, session: Sess
 
 
 @app.get("/api/v1/variables")
-def variables(principal: Principal = viewer, session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+def variables(principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     return [api_write.definition_out(d) for d in session.scalars(select(VariableDefinition).order_by(VariableDefinition.name))]
 
 
 @app.get("/api/v1/variables/{name}")
-def variable(name: str, principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def variable(name: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     d = session.get(VariableDefinition, name)
     if d is None:
         raise HTTPException(404, f"variable {name!r} is not declared")
@@ -300,7 +300,7 @@ def _search_args(
 
 
 @app.get("/api/v1/vars")
-def vars_where_set(args: dict[str, Any] = Depends(_search_args), principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def vars_where_set(args: dict[str, Any] = Depends(_search_args), principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Where is a key set? The nodes that set it in their own variables, by path, with their
     values (and, for a fold strategy, the cumulative value each emits). ``ais.varsearch``."""
     _check_revision(session, args["revision"])
@@ -311,7 +311,7 @@ def vars_where_set(args: dict[str, Any] = Depends(_search_args), principal: Prin
 
 
 @app.get("/api/v1/vars/hosts")
-def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Which hosts have this value? Every host's resolved value of the key (as a playbook sees
     it), with the node it comes from, paged by path; counts and the value distribution cover
     the whole scope. Computed at the revision, not read from the stored snapshots."""
@@ -324,7 +324,7 @@ def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principa
 
 @app.get("/api/v1/vars/keys")
 def vars_keys(
-    limit: int = Query(5000, ge=1, le=5000), principal: Principal = viewer, session: Session = Depends(get_session)
+    limit: int = Query(5000, ge=1, le=5000), principal: Principal = viewer, session: Session = DbSession
 ) -> dict[str, Any]:
     """The variable names in use (set on a live node or in a live profile) or declared, the most
     used first: what the UI suggests while a name is typed. At the current revision."""
@@ -336,7 +336,7 @@ def vars_values(
     key: str = Query(..., min_length=1, max_length=255, description="The variable name"),
     limit: int = Query(50, ge=1, le=500),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """The distinct values nodes and profiles set for a key themselves, the most used first (for a
     merge/append key: the contributions, not the folds). At the current revision."""
@@ -344,7 +344,7 @@ def vars_values(
 
 
 @app.get("/api/v1/vars/lint")
-def vars_lint(principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def vars_lint(principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Undeclared keys in the tree that look like typos of a declared key or of a widely used
     one (the rule behind the write warnings, ``ais.keycheck``): each with its suggestion, how
     many nodes set it and the first paths. At the current revision; ``ais lint`` is the twin."""
@@ -362,7 +362,7 @@ def revisions(
     before: int | None = None,
     change: str | None = Query(None, max_length=64, description="Only the revisions of this change id (X-AIS-Change)"),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> list[dict[str, Any]]:
     stmt = select(Revision).order_by(Revision.id.desc()).limit(limit)
     if before is not None:
@@ -392,7 +392,7 @@ def audit_log(
     key: str | None = Query(None, description="A variable's rows (set, unset, its definition, profile changes that touched it) anywhere; with node, only on that node"),
     subtree: str | None = Query(None, description="Only rows whose recorded path (after, else before) is this path or below it: the path when the row was written"),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> list[dict[str, Any]]:
     """Audit rows, newest first. Editor or admin; viewers get 403."""
     stmt = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
@@ -448,7 +448,7 @@ def audit_log(
 
 
 @app.get("/api/v1/hosts/{name}/snapshots")
-def host_snapshots(name: str, principal: Principal = viewer, session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+def host_snapshots(name: str, principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     rows = list_snapshots(session, name)
     if not rows and host_path(session, name, current_revision(session)) is None:
         raise HTTPException(404, f"unknown host {name!r}")
@@ -456,7 +456,7 @@ def host_snapshots(name: str, principal: Principal = viewer, session: Session = 
 
 
 @app.get("/api/v1/hosts/{name}/snapshots/{revision}")
-def host_snapshot(name: str, revision: int, principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def host_snapshot(name: str, revision: int, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     view = get_snapshot(session, name, revision)
     if view is None:
         raise HTTPException(404, f"host {name!r} does not exist at revision {revision}")
@@ -473,7 +473,7 @@ def host_snapshot(name: str, revision: int, principal: Principal = viewer, sessi
 
 
 @app.get("/api/v1/snapshots/status")
-def snapshot_status(principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
+def snapshot_status(principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Where the background pass stands: newest revision, newest passed revision, the last
     pass's numbers and how many rows are stored."""
     return {**snapshots.status(session), "worker": snapshots.worker.running}
@@ -485,7 +485,7 @@ def diff_(
     from_: int = Query(alias="from"),
     to: int = Query(),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     out = diff(session, host, from_, to)
     if out is None:
@@ -502,7 +502,7 @@ def import_(
     response: Response,
     if_match: str | None = api_write.IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Additive bulk import under one revision. 201 when it changed something; 200 with
     ``changed: false`` (and no revision, no audit row) when the tree already matched;

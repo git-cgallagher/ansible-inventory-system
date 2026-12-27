@@ -313,6 +313,17 @@ def tag_group_name(node: Node, sep: str = GROUP_SEP) -> str:
     return sanitize(f"{node.kind.value}{sep}{node.name}")
 
 
+def group_names(snap: Snapshot, chain: list[Node], sep: str = GROUP_SEP) -> list[str]:
+    """Ansible's ``group_names`` for a host whose ancestors (itself included) are ``chain``:
+    its hierarchy groups without ``all``, the automatic tag groups (``tier_prod``) and the
+    tags that hold it or a group above it, sorted as Ansible sorts them."""
+    ids = {n.id for n in chain}
+    names = {group_name(n, sep) for n in chain if n.kind not in (NodeKind.host, NodeKind.all)}
+    names.update(tag_group_name(n, sep) for n in chain if n.kind in TAGGED_KINDS)
+    names.update(sanitize(tag) for tag, members in snap.tags.items() if not ids.isdisjoint(members))
+    return sorted(names)
+
+
 # ----------------------------------------------------------------------- export
 
 
@@ -433,6 +444,8 @@ def resolved_vars(snap: Snapshot, node: Node) -> dict[str, Any]:
     result: dict[str, Any] = {"inventory_revision": snap.revision}
     for anc in snap.chain(node):
         result = combine_vars(result, _emitted(snap, anc))
+        if anc.kind is NodeKind.all:
+            result["inventory_revision"] = snap.revision  # the plugin sets it on ``all`` last
     return result
 
 
@@ -475,11 +488,15 @@ def resolve(
     for node in chain:
         emitted = _emitted(snap, node)
         result = combine_vars(result, emitted)
+        if node.kind is NodeKind.all:
+            result["inventory_revision"] = snap.revision  # the plugin sets it on ``all`` last
         if not emitted:
             continue
         group = node.name if node.kind is NodeKind.host else group_name(node, sep)
         for name, values in snap.layers(node.id):
             for key in values:
+                if key == "inventory_revision" and node.kind is NodeKind.all:
+                    continue  # never effective: see above
                 entry: dict[str, Any] = {
                     "path": node.path,
                     "group": group,
@@ -501,6 +518,7 @@ def resolve(
         "revision": snap.revision,
         "host": host,
         "path": chain[-1].path,
+        "group_names": group_names(snap, chain, sep),
         "chain": [group_name(n, sep) if n.kind is not NodeKind.host else n.name for n in chain],
         "resolved": copy.deepcopy(result),  # values come from the shared per-node cache
         "provenance": provenance,

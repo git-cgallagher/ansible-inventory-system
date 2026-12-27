@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 from ais import profiles
 from ais.api_write import DRY_RUN, _audit, answer, begin, get_live_node, review_keys, unchanged
 from ais.auth import Principal, require
-from ais.db import get_session
+from ais.db import DbSession
 from ais.locking import IfMatch
 from ais.models import Node, NodeKind, Profile, ProfileAttachment, ProfileVariable, Revision, Role
 from ais.profiles import ProfileError
@@ -66,7 +66,7 @@ def _get(session: Session, name: str, rev: int | None = None) -> dict[str, Any]:
 
 
 @router.get("/profiles")
-def list_profiles(principal: Principal = viewer, session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+def list_profiles(principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     """Every live profile: name, description, its keys and how many nodes it is attached to."""
     keys: dict[str, list[str]] = {}
     for name, key in session.execute(select(ProfileVariable.profile, ProfileVariable.key).where(ProfileVariable.deleted_rev.is_(None)).order_by(ProfileVariable.key)):
@@ -90,7 +90,7 @@ def get_profile(
     name: str,
     revision: int | None = Query(None, description="As of this revision (default: current)"),
     principal: Principal = viewer,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """One profile with its values and where it is attached (``[{path, kind, position}]``,
     ``position`` = its place in that node's list, 0 = lowest precedence)."""
@@ -139,7 +139,7 @@ def put_profile(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Create or converge a profile. An unchanged profile answers ``changed: false`` without
     a revision. Every value must satisfy its definition's ``json_schema`` (422)."""
@@ -169,7 +169,7 @@ def put_profile_var(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Set one of the profile's values: every node it is attached to (and every host below
     them) gets it, in one revision."""
@@ -188,7 +188,7 @@ def delete_profile_var(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     before = _get(session, name)
     if key not in before["vars"]:
@@ -205,7 +205,7 @@ def delete_profile(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"delete profile {name}")
     try:
@@ -263,7 +263,7 @@ def put_node_profiles(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Set the node's profile list exactly (attach, detach and reorder in one write)."""
     return _write_list(session, response, principal, if_match, dry_run, node_id, list(req.profiles), None, req.message or f"profiles of node {node_id}")
@@ -278,7 +278,7 @@ def attach_profile(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     """Attach ``name`` to the node: appended (the highest precedence among its profiles), or
     at ``position``; an attached profile without ``position`` is a no-op."""
@@ -302,7 +302,7 @@ def detach_profile(
     dry_run: bool = Query(False, description=DRY_RUN),
     if_match: str | None = IfMatch(),
     principal: Principal = editor,
-    session: Session = Depends(get_session),
+    session: Session = DbSession,
 ) -> dict[str, Any]:
     node = get_live_node(session, node_id)
     if name not in profiles.node_list(session, node.id):

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ais import audit, auth
 from ais.auth import Principal, current_principal, require
-from ais.db import get_session
+from ais.db import DbSession
 from ais.models import ApiToken, Role, User
 from ais.ratelimit import login_limiter
 
@@ -56,7 +56,7 @@ class LoginRequest(BaseModel):
 
 
 @router.post("/auth/login")
-def login(req: LoginRequest, request: Request, session: Session = Depends(get_session)) -> Any:
+def login(req: LoginRequest, request: Request, session: Session = DbSession) -> Any:
     email = req.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
     wait = login_limiter.retry_after(email, ip)
@@ -78,7 +78,7 @@ def login(req: LoginRequest, request: Request, session: Session = Depends(get_se
 
 
 @router.post("/auth/logout", status_code=204)
-def logout(principal: Principal = Depends(current_principal), session: Session = Depends(get_session)) -> None:
+def logout(principal: Principal = Depends(current_principal), session: Session = DbSession) -> None:
     if principal.token is not None and principal.token.revoked_at is None:
         principal.token.revoked_at = auth._now()
         audit.record(session, actor=principal.actor, action="logout", target_type="token", target_id=principal.token.id, before=_token_out(principal.token), source="login")
@@ -119,7 +119,7 @@ class Look(BaseModel):
 
 
 @router.put("/auth/me/look")
-def put_look(req: Look, principal: Principal = Depends(current_principal), session: Session = Depends(get_session)) -> dict[str, Any]:
+def put_look(req: Look, principal: Principal = Depends(current_principal), session: Session = DbSession) -> dict[str, Any]:
     """Replace the caller's own look. Account data, not inventory: any role, no revision and no
     ``If-Match`` (the last choice wins)."""
     user = principal.user
@@ -141,7 +141,7 @@ class TokenCreate(BaseModel):
 
 
 @router.post("/tokens", status_code=201)
-def create_token(req: TokenCreate, principal: Principal = Depends(current_principal), session: Session = Depends(get_session)) -> dict[str, Any]:
+def create_token(req: TokenCreate, principal: Principal = Depends(current_principal), session: Session = DbSession) -> dict[str, Any]:
     user = principal.user
     if req.email and req.email.strip().lower() != user.email:
         if not principal.has(Role.admin):
@@ -159,7 +159,7 @@ def create_token(req: TokenCreate, principal: Principal = Depends(current_princi
 
 
 @router.get("/tokens")
-def list_tokens(all: bool = False, principal: Principal = Depends(current_principal), session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+def list_tokens(all: bool = False, principal: Principal = Depends(current_principal), session: Session = DbSession) -> list[dict[str, Any]]:
     stmt = select(ApiToken).order_by(ApiToken.id)
     if all:
         if not principal.has(Role.admin):
@@ -170,7 +170,7 @@ def list_tokens(all: bool = False, principal: Principal = Depends(current_princi
 
 
 @router.delete("/tokens/{token_id}", status_code=204)
-def revoke_token(token_id: int, principal: Principal = Depends(current_principal), session: Session = Depends(get_session)) -> None:
+def revoke_token(token_id: int, principal: Principal = Depends(current_principal), session: Session = DbSession) -> None:
     row = session.get(ApiToken, token_id)
     if row is None or (row.user_id != principal.user.id and not principal.has(Role.admin)):
         raise HTTPException(404, "unknown token")
@@ -198,12 +198,12 @@ class UserPatch(BaseModel):
 
 
 @router.get("/users", dependencies=[Depends(require(Role.admin))])
-def list_users(session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+def list_users(session: Session = DbSession) -> list[dict[str, Any]]:
     return [_user_out(u) for u in session.scalars(select(User).order_by(User.id))]
 
 
 @router.post("/users", status_code=201)
-def create_user(req: UserCreate, principal: Principal = Depends(require(Role.admin)), session: Session = Depends(get_session)) -> dict[str, Any]:
+def create_user(req: UserCreate, principal: Principal = Depends(require(Role.admin)), session: Session = DbSession) -> dict[str, Any]:
     try:
         user = auth.create_user(session, str(req.email), role=req.role, password=req.password, display_name=req.display_name)
     except ValueError as exc:
@@ -213,7 +213,7 @@ def create_user(req: UserCreate, principal: Principal = Depends(require(Role.adm
 
 
 @router.patch("/users/{user_id}")
-def patch_user(user_id: int, req: UserPatch, principal: Principal = Depends(require(Role.admin)), session: Session = Depends(get_session)) -> dict[str, Any]:
+def patch_user(user_id: int, req: UserPatch, principal: Principal = Depends(require(Role.admin)), session: Session = DbSession) -> dict[str, Any]:
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(404, "unknown user")

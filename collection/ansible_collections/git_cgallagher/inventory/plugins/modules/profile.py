@@ -136,7 +136,7 @@ import re
 
 from ansible.module_utils.basic import AnsibleModule
 
-from ansible_collections.git_cgallagher.inventory.plugins.module_utils.client import Client, merge_impacts, with_impact, write_argument_spec
+from ansible_collections.git_cgallagher.inventory.plugins.module_utils.client import Client, merge_impacts, same_value, with_impact, write_argument_spec
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,255}$")  # the server's rule; it decides
 
@@ -197,7 +197,7 @@ def main():
         merged = values if p["purge_vars"] else dict(current["vars"], **values)
         description = p["description"] if p["description"] is not None else current.get("description")
         wanted = {"name": name, "description": description, "vars": merged}
-    profile_changes = current is None or plain(current) != wanted
+    profile_changes = current is None or not same_value(plain(current), wanted)
 
     attached = set(a["path"] for a in (current or {}).get("attached", []))
     to_attach = []

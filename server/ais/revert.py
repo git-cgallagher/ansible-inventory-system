@@ -374,6 +374,7 @@ class _Ctx:
     operations: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     keys: set[str] = field(default_factory=set)
+    restored: set[tuple[Any, str]] = field(default_factory=set)  # (the reverted delete's revision, path) of nodes brought back
     reverting: int = 0
 
     def emit(self, action: str, target_type: str, target_id: Any, before: Any, after: Any, summary: str, keys: list[str] | None = None) -> None:
@@ -433,7 +434,7 @@ def _set_var(ctx: _Ctx, row: AuditLog, path: str, key: str, value: Any, absent: 
         ctx.session.flush()
         ctx.emit("variable.unset", "node_variable", _var_target(node, key), {"path": path, "key": key, "value": current.value}, None, f"unset {key} on {path}")
         return
-    if current is not None and current.value == value:
+    if current is not None and schema.same_value(current.value, value):
         return
     before = {"path": path, "key": key, "value": current.value} if current is not None else None
     set_row(ctx.session, node, key, copy.deepcopy(value), ctx.rev)
@@ -472,6 +473,10 @@ def _restore(ctx: _Ctx, row: AuditLog, path: str) -> None:
     from ais.api_write import live_vars, node_out
 
     session = ctx.session
+    if (row.revision, path) in ctx.restored:
+        # One revision (itself a revert) deleted this node and then a node above it, whose
+        # restore, as of the revision before, has just brought this one back with it.
+        return
     as_of = session.scalar(select(Revision.id).where(Revision.id < row.revision).order_by(Revision.id.desc()).limit(1))
     try:
         result = restore_subtree(session, path, as_of, actor=ctx.actor, source=ctx.source, rev=ctx.rev)
@@ -479,6 +484,7 @@ def _restore(ctx: _Ctx, row: AuditLog, path: str) -> None:
         raise _blocked(ctx, row, str(exc), exc.status) from exc
     except ImportError_ as exc:
         raise _blocked(ctx, row, str(exc), 422) from exc
+    ctx.restored.update((row.revision, m["path"]) for m in result.restored)
     root = session.get(Node, result.restored[0]["id"])
     out = node_out(root, live_vars(session, root.id))  # type: ignore[arg-type]
     ctx.emit(
@@ -691,6 +697,42 @@ def revisions_of_change(session: Session, change: str) -> list[int]:
     return list(session.scalars(select(Revision.id).where(Revision.change == change).order_by(Revision.id)))
 
 
+def pending_of_change(session: Session, revisions: list[int]) -> list[int]:
+    """The revisions of a change id (``revisions``, all of them) that still have an effect.
+
+    A change id is reused: a rollout is rolled back, fixed and run again under the same ticket.
+    Its second rollback must undo the second run only. Left in, the first run's revisions
+    conflict with their own revert, and the whole request was answered ``already reverted``
+    with the second run still live. A revert that was itself reverted counts as not done, and
+    a revert carrying the change's own id is not work to undo. Raises ``RevertError`` (409
+    ``already reverted``) when nothing is left."""
+    reverts: dict[int, list[int]] = {}
+    undone_by: dict[int, int | None] = {}
+
+    def mark(rid: int, by: int | None) -> None:
+        stack = [(rid, by)]
+        while stack:
+            rid, by = stack.pop()
+            undone_by[rid] = by
+            # undoing a revert redoes what it undid, and the other way round
+            stack.extend((m, None if by is not None else rid) for m in reverts.get(rid, ()))
+
+    for row in session.scalars(select(AuditLog).where(AuditLog.action == SUMMARY_ACTION, AuditLog.revision > min(revisions)).order_by(AuditLog.revision)):
+        members = [int(r) for r in (row.after or {}).get("reverted") or []]
+        for member in members:
+            mark(member, row.revision)
+        reverts[row.revision] = members  # type: ignore[index]
+    mine = set(revisions)
+    pending = [r for r in revisions if undone_by.get(r) is None and not (r in reverts and mine.issuperset(reverts[r]))]
+    if not pending:
+        by = sorted({b for b in (undone_by.get(r) for r in revisions) if b is not None})
+        raise RevertError(
+            409,
+            {"error": "already reverted", "message": f"{_label(revisions)} was already reverted by revision {', '.join(map(str, by))}", "reverted_by": by, "conflicts": []},
+        )
+    return pending
+
+
 def revert(
     session: Session,
     revisions: list[int],
@@ -707,6 +749,8 @@ def revert(
     commits. Raises ``RevertError``. ``hosts`` also measures what the revert does to the hosts
     (``ais.impact``, the dry run's preview); the caller then rolls back."""
     revisions = sorted(set(revisions))
+    if change is not None and not force:
+        revisions = pending_of_change(session, revisions)
     for rid in revisions:
         if session.get(Revision, rid) is None:
             raise RevertError(404, {"error": "not found", "message": f"revision {rid} does not exist"})

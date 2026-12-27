@@ -1,0 +1,69 @@
+# A change as a team would run it: reshape the inventory, then act on the hosts it now holds, in
+# one run and under one change id. With fail=true the canary check fails and the change is undone.
+- name: Reshape the inventory
+  hosts: localhost
+  gather_facts: false
+  module_defaults: &ais
+    group/git_cgallagher.inventory.inventory:
+      url: "{{ lookup('ansible.builtin.env', 'AIS_URL') }}"
+      token: "{{ lookup('ansible.builtin.env', 'AIS_TOKEN') }}"
+      change: "{{ change }}"
+  tasks:
+    - name: Declare the ports
+      git_cgallagher.inventory.variable_definition:
+        name: cache_ports
+        merge_strategy: append
+        json_schema: {type: array, items: {type: integer}}
+    - name: Cache profile
+      git_cgallagher.inventory.profile:
+        name: cache-tuning
+        vars: {cache_ports: [6379], maxmemory: 1gb}
+    - name: Cache group
+      git_cgallagher.inventory.node:
+        path: all.commercial.prod.dc1.cache
+        vars: {cache_ports: [6380], tls: true}
+    - name: Attach the profile
+      git_cgallagher.inventory.profile:
+        name: cache-tuning
+        attach: [all.commercial.prod.dc1.cache]
+    - name: Cache hosts
+      git_cgallagher.inventory.host:
+        name: "{{ item }}"
+        parent_path: all.commercial.prod.dc1.cache
+        ansible_host: 127.0.0.1
+        vars: {ansible_connection: local, ansible_python_interpreter: "{{ ansible_playbook_python }}"}
+      loop: [cache01, cache02]
+    - name: Canary tag
+      git_cgallagher.inventory.tag:
+        name: cache_canary
+        paths: [all.commercial.prod.dc1.cache.cache01]
+    - name: Use the new inventory
+      ansible.builtin.meta: refresh_inventory
+
+- name: Configure the hosts that now exist
+  hosts: commercial_prod_dc1_cache
+  gather_facts: false
+  tasks:
+    - name: Write the config
+      ansible.builtin.copy:
+        content: "{{ cache_ports | join(',') }} {{ maxmemory }} {{ tls }} {{ log_level }}"
+        dest: "{{ out }}/{{ inventory_hostname }}.conf"
+        mode: "0600"
+
+- name: Check the canary
+  hosts: cache_canary
+  gather_facts: false
+  tasks:
+    - name: Canary
+      block:
+        - name: Probe
+          ansible.builtin.assert:
+            that: not (fail | bool)
+      rescue:
+        - name: Undo the change
+          git_cgallagher.inventory.revert:
+            url: "{{ lookup('ansible.builtin.env', 'AIS_URL') }}"
+            token: "{{ lookup('ansible.builtin.env', 'AIS_TOKEN') }}"
+            revert_change: "{{ change }}"
+            change: "{{ change }}-rollback"
+          delegate_to: localhost

@@ -130,12 +130,11 @@ def _error(exc: BaseException) -> dict[str, str]:
     return {"type": type(exc).__name__, "message": message}
 
 
-def magic_vars(hostname: str, chain: list[str]) -> dict[str, Any]:
-    groups = [g for g in chain if g != hostname]
+def magic_vars(hostname: str, group_names: list[str]) -> dict[str, Any]:
     return {
         "inventory_hostname": hostname,
         "inventory_hostname_short": hostname.split(".")[0],
-        "group_names": [g for g in groups if g != "all"],
+        "group_names": group_names,
     }
 
 
@@ -144,7 +143,7 @@ def render_templates(
     *,
     facts: dict[str, Any] | None = None,
     hostname: str = MOCK_HOSTNAME,
-    chain: list[str] | None = None,
+    group_names: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
     """Return ``(rendered, errors)``: every resolved key templated, or an error."""
     facts = facts or {}
@@ -154,7 +153,7 @@ def render_templates(
 
     trusted = _trust(resolved)
     variables = combine_vars(trusted, fact_vars)
-    variables = combine_vars(variables, magic_vars(hostname, chain or []))
+    variables = combine_vars(variables, magic_vars(hostname, group_names or []))
 
     templar = Templar(loader=DataLoader(), variables=variables)
     _guard(templar)

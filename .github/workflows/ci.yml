@@ -122,6 +122,52 @@ jobs:
         if: always()
         run: test -f /tmp/ais-collection.pid && kill "$(cat /tmp/ais-collection.pid)" || true
 
+  # The product as its users run it (e2e/): `ais serve` in its own process, the collection built
+  # and installed from its tarball, real playbooks. Once per database, and once with the oldest
+  # ansible-core the collection supports as the controller.
+  e2e:
+    name: e2e (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: sqlite, database: "", controller: ""}
+          - {name: postgresql, database: "postgresql+psycopg://ais:ais@127.0.0.1:5432/ais_e2e", controller: ""}
+          - {name: ansible-core 2.18, database: "", controller: "2.18"}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ais
+          POSTGRES_PASSWORD: ais
+          POSTGRES_DB: ais_e2e
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ais -d ais_e2e"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the server
+        run: python -m pip install -e './server[test,postgres]'
+      - name: Install an older ansible-core for the controller
+        if: matrix.controller != ''
+        env:
+          CONTROLLER: ${{ matrix.controller }}
+        run: |
+          python -m venv "$RUNNER_TEMP/controller"
+          "$RUNNER_TEMP/controller/bin/pip" install "ansible-core==${CONTROLLER}.*"
+          echo "AIS_E2E_ANSIBLE_BIN=$RUNNER_TEMP/controller/bin" >> "$GITHUB_ENV"
+      - name: End-to-end tests
+        working-directory: e2e
+        env:
+          AIS_E2E_DATABASE_URL: ${{ matrix.database }}
+        run: python -m pytest -q --durations=10
+
   web:
     name: web
     runs-on: ubuntu-latest

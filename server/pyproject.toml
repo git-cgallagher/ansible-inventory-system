@@ -9,7 +9,7 @@ description = "Authoritative, database-backed Ansible inventory with a strict tr
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-  "fastapi>=0.115",
+  "fastapi>=0.121",  # Depends(scope=): commit before the response is sent (ais.db.DbSession)
   "uvicorn[standard]>=0.30",
   "sqlalchemy>=2.0",
   "pydantic>=2.7",
