@@ -34,6 +34,9 @@ VALUES = {
 def tree(editor):
     for key, value in VALUES.items():
         editor.set_var(WEB, key, value)
+    for name in ("lone01", "tagged01"):  # directly under all: Ansible's ``ungrouped``, unless a tag holds it
+        editor.write("POST", "/nodes", {"parent_path": "all", "name": name, "kind": "host"})
+    editor.write("PUT", "/tags/only-tag", {"members": ["all.tagged01"]})
     editor.write("PUT", "/tags/patch-wave-1", {"members": [f"{WEB}.web01", "all.federal"]})
 
 
@@ -52,6 +55,7 @@ def test_a_play_sees_what_the_server_renders(controller, viewer, tmp_path, sourc
         seen = json.loads((out / f"{host}.json").read_text())
         assert seen.pop("group_names") == rendered[host]["group_names"], host
         assert json.dumps(seen, sort_keys=True) == json.dumps(rendered[host]["rendered"], sort_keys=True), host
+    assert rendered["lone01"]["group_names"] == ["ungrouped"] and rendered["tagged01"]["group_names"] == ["only_tag"]
 
 
 def test_both_sources_give_the_same_inventory(controller):

@@ -316,12 +316,13 @@ def tag_group_name(node: Node, sep: str = GROUP_SEP) -> str:
 def group_names(snap: Snapshot, chain: list[Node], sep: str = GROUP_SEP) -> list[str]:
     """Ansible's ``group_names`` for a host whose ancestors (itself included) are ``chain``:
     its hierarchy groups without ``all``, the automatic tag groups (``tier_prod``) and the
-    tags that hold it or a group above it, sorted as Ansible sorts them."""
+    tags that hold it or a group above it, sorted as Ansible sorts them. A host in none of them
+    is in Ansible's own ``ungrouped``."""
     ids = {n.id for n in chain}
     names = {group_name(n, sep) for n in chain if n.kind not in (NodeKind.host, NodeKind.all)}
     names.update(tag_group_name(n, sep) for n in chain if n.kind in TAGGED_KINDS)
     names.update(sanitize(tag) for tag, members in snap.tags.items() if not ids.isdisjoint(members))
-    return sorted(names)
+    return sorted(names) or ["ungrouped"]
 
 
 # ----------------------------------------------------------------------- export

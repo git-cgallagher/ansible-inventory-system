@@ -725,7 +725,8 @@ The answer has:
 - `resolved`: the merged values, before Jinja.
 - `provenance`: for each key, which node set it. For merge/append keys, every node that
   contributed.
-- `group_names`: the groups Ansible gives the host, tag groups included.
+- `group_names`: the groups Ansible gives the host, tag groups included (`ungrouped` for a host
+  directly under `all` that no tag holds).
 - `rendered`: the values after Jinja, with mock or supplied facts and `inventory_hostname`,
   `group_names` and friends.
 - `errors`: each key that failed to evaluate, and why.

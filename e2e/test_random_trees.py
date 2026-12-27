@@ -52,6 +52,7 @@ def random_tree(seed: int, folds: bool) -> dict:
         return spec
 
     tree: dict = {"all": node(0)}
+    tree["all"]["hosts"] = {f"h{next(counter)}": variables() for _ in range(rng.randint(1, 2))}
     if folds:
         tree["variables"] = {k: {"merge_strategy": s} for k, s in STRATEGIES.items()}
     return tree
@@ -125,7 +126,7 @@ def test_same_as_a_plain_yaml_inventory(controller, editor, tmp_path, seed):
             seen.pop("inventory_revision")
             assert exact(seen) == exact(theirs.get(host, {})), (source.name, host)
         for name, data in expected.items():
-            if name not in ("_meta", "all", "ungrouped"):
+            if name not in ("_meta", "all"):
                 assert sorted(got[name].get("hosts", [])) == sorted(data.get("hosts", [])), (source.name, name)
 
 

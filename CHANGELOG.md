@@ -69,10 +69,13 @@
   `revert` module reported success and left the second run live. It now undoes the revisions of
   the change that are still in effect.
 - **Reverting a revert that had removed a group with hosts was refused** ("exists now").
+- **Reverting a change that had set and later unset the same thing** (a variable, a profile, an
+  attachment, a group with variables) **was a 500.** So was forcing the revert of a change id that
+  also carried its own reverts.
 - **Writing `true` over `1` (or `false` over `0`) was dropped as "no change"**, by the API, `ais import`,
   reverts and the modules, also inside lists and mappings.
 - **The render's `group_names` left out tag groups.** `'tier_prod' in group_names` rendered false
-  and was true in the playbook.
+  and was true in the playbook. A host in no group at all has `ungrouped`, as in Ansible.
 - **The render showed a stored `inventory_revision` on `all`** where a playbook gets the real one.
 - **A malformed import is refused with a reason** (422, or one line from `ais import`) instead of a
   500 or a traceback: `hosts:` as a list, an unknown `kind`, a YAML date, a numeric host name and

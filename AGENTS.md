@@ -67,7 +67,8 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   call it; a new write path that creates or re-paths nodes must too. The importer walks with an
   explicit stack: never make it recursive again (it died near depth 1,000).
 - **Nodes and variables are temporal rows**; never UPDATE a value in place or hard-delete —
-  close the row with `deleted_rev` and insert a new one under a new `Revision`. `DELETE
+  close the row (`models.close_row`, which drops a row its own revision opened: one revert can set
+  and unset the same key) and insert a new one under a new `Revision`. `DELETE
   /nodes/{id}` closes the whole subtree and its live variables, **but only when confirmed**:
   a node with live descendants needs `recursive=true` or `expect_count` = subtree size (node
   included; a wrong count refuses even with `recursive`), else 409 `subtree not empty` with

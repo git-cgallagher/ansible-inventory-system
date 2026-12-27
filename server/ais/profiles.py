@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ais import schema
-from ais.models import NAME_RE, Node, NodeKind, Profile, ProfileAttachment, ProfileVariable, Revision
+from ais.models import NAME_RE, Node, NodeKind, Profile, ProfileAttachment, ProfileVariable, Revision, close_row
 from ais.resolver import _live_at, profile_source
 
 PREFIX = "profile:"  # how keycheck/schema messages name a profile instead of a node path
@@ -130,9 +130,9 @@ def set_profile(session: Session, rev: Revision, name: str, wanted: dict[str, An
         attached = attachments(session, name)
         if attached:
             raise ProfileError(409, attached_detail(name, attached))
-        row.deleted_rev = rev.id
+        close_row(session, row, rev.id)
         for nv in current.values():
-            nv.deleted_rev = rev.id
+            close_row(session, nv, rev.id)
         session.flush()
         return None
     values = wanted.get("vars") or {}
@@ -150,12 +150,12 @@ def set_profile(session: Session, rev: Revision, name: str, wanted: dict[str, An
     if row is None:
         session.add(Profile(name=name, description=description, created_rev=rev.id))
     elif row.description != description:
-        row.deleted_rev = rev.id
+        close_row(session, row, rev.id)
         session.flush()  # close before reopening: one live row per name
         session.add(Profile(name=name, description=description, created_rev=rev.id))
     for key, nv in current.items():
         if key not in values or not schema.same_value(nv.value, values[key]):
-            nv.deleted_rev = rev.id
+            close_row(session, nv, rev.id)
     for key, value in values.items():
         if key not in current or not schema.same_value(current[key].value, value):
             session.add(ProfileVariable(profile=name, key=key, value=copy.deepcopy(value), created_rev=rev.id))
@@ -202,7 +202,7 @@ def set_node_profiles(session: Session, rev: Revision, node: Node, names: list[s
         if r.position < len(names) and names[r.position] == r.profile:
             keep.add((r.profile, r.position))
         else:
-            r.deleted_rev = rev.id
+            close_row(session, r, rev.id)
     session.flush()  # close before reopening: a node holds a profile once while live
     for position, name in enumerate(names):
         if (name, position) not in keep:
@@ -226,8 +226,8 @@ def close_attachments(session: Session, rev: Revision, node_ids: list[int]) -> N
     for i in range(0, len(node_ids), 5000):
         for r in session.scalars(
             select(ProfileAttachment).where(ProfileAttachment.node_id.in_(node_ids[i : i + 5000]), ProfileAttachment.deleted_rev.is_(None))
-        ):
-            r.deleted_rev = rev.id
+        ).all():
+            close_row(session, r, rev.id)
 
 
 def live_attachment_rows(session: Session, node_ids: list[int]) -> list[ProfileAttachment]:

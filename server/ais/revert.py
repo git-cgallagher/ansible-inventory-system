@@ -64,7 +64,7 @@ from ais import audit, impact, schema
 from ais import profiles as profile_lib
 from ais.audit import current_change
 from ais.importer import ImportError_, live_node_by_path
-from ais.models import PATH_SEP, AuditLog, Node, NodeKind, NodeVariable, Profile, ProfileAttachment, ProfileVariable, Revision, Tag
+from ais.models import PATH_SEP, AuditLog, Node, NodeKind, NodeVariable, Profile, ProfileAttachment, ProfileVariable, Revision, Tag, close_row
 from ais.restore import RestoreError, restore_subtree
 
 SUMMARY_ACTION = "revert"
@@ -430,9 +430,10 @@ def _set_var(ctx: _Ctx, row: AuditLog, path: str, key: str, value: Any, absent: 
     if absent:
         if current is None:
             return
-        current.deleted_rev = ctx.rev.id
+        value_now = current.value
+        close_row(ctx.session, current, ctx.rev.id)
         ctx.session.flush()
-        ctx.emit("variable.unset", "node_variable", _var_target(node, key), {"path": path, "key": key, "value": current.value}, None, f"unset {key} on {path}")
+        ctx.emit("variable.unset", "node_variable", _var_target(node, key), {"path": path, "key": key, "value": value_now}, None, f"unset {key} on {path}")
         return
     if current is not None and schema.same_value(current.value, value):
         return
