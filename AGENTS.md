@@ -254,6 +254,14 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   `kind` (an import infers a missing kind from the depth and refuses a mismatch). It must send
   `If-Match` on the dry run too: an import would re-create a node deleted in between. Its one
   audit row is an `import`, so `GET /audit?node=&key=` does not list it.
+- **Suggestions are a help, never a gate.** `Suggest.tsx` (text box or area; nothing is picked unless
+  highlighted, so Enter and Tab keep their meaning) + `varSuggest.ts` (`completeVars` = top-level YAML
+  lines only). Data: `varsearch.keys_in_use` / `values_in_use`, which count stored contributions
+  with SQL and resolve nothing. Group JSON values by `cast(…, Text)`, then `canonical`. A failed lookup
+  suggests nothing. A list must not open over a finished block (it would cover the buttons).
+- **The tree lists groups before hosts** (sorted in `Tree.tsx`; `/children` is by name). The arrow
+  stops its `dblclick`, or two quick clicks on it would toggle a third time. A group's `Contents` is
+  a page of `/map`, not `/children`.
 - **Themes** (`web/src/theme.ts`, `#/settings`) are four colors. A user's choice is `user_account.look`
   (migration 0010, `PUT /auth/me/look`, audited as `user.look`; account data, so no revision, no
   `If-Match` and nothing for `revert`), sent by `web/src/look.ts` 0.4 s after the last change.

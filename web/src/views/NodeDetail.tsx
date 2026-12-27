@@ -7,6 +7,7 @@ import type { ImportResult, InvNode, ProfileRow, RenderResult, WriteResult } fro
 import { SYNTHETIC_KEYS, canEdit } from "../types";
 import { same } from "../value";
 import { BulkVars } from "./BulkVars";
+import { Contents } from "./Contents";
 import { NodeActions } from "./NodeActions";
 import { VarEditor } from "./VarEditor";
 
@@ -187,6 +188,8 @@ export function NodeDetail({
           <Value value={node.meta} block />
         </details>
       )}
+
+      {from === "tree" && node.kind !== "host" && <Contents node={node} />}
 
       <section aria-labelledby="own-title">
         <div className="section-head">

@@ -29,6 +29,21 @@ export interface Definition {
   json_schema: unknown;
 }
 
+/** `GET /vars/keys`: a variable name some node or profile sets, or that is declared. */
+export interface KeyInUse {
+  key: string;
+  nodes: number;
+  profiles: number;
+  declared: boolean;
+}
+
+/** `GET /vars/values?key=`: a value as nodes and profiles set it (not the fold). */
+export interface ValueInUse {
+  value: unknown;
+  nodes: number;
+  profiles: number;
+}
+
 export interface Contribution {
   path: string | null;
   group: string;

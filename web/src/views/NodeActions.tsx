@@ -4,7 +4,7 @@ import { ImpactSummary } from "../components";
 import { NodePicker, NON_HOST_KINDS } from "../NodePicker";
 import type { DeleteResult, InvNode, MoveResult, WriteResult } from "../types";
 import { CHILD_KINDS } from "../types";
-import { parseVars } from "./BulkVars";
+import { parseVars, VarsArea } from "./BulkVars";
 
 type Mode = "child" | "move" | "delete" | null;
 
@@ -161,7 +161,7 @@ export function NodeActions(props: {
             </div>
             <label>
               Variables to start with (YAML, optional)
-              <textarea value={vars} onChange={(e) => setVars(e.target.value)} rows={Math.min(12, Math.max(3, vars.split("\n").length + 1))} placeholder="http_port: 8080" spellCheck={false} aria-label="Child variables" />
+              <VarsArea label="Child variables" value={vars} onChange={setVars} rows={Math.min(12, Math.max(3, vars.split("\n").length + 1))} placeholder="http_port: 8080" />
             </label>
             </>
           )}

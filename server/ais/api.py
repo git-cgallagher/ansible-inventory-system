@@ -321,6 +321,27 @@ def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principa
         raise HTTPException(404, key_error_message(exc)) from exc
 
 
+@app.get("/api/v1/vars/keys")
+def vars_keys(
+    limit: int = Query(5000, ge=1, le=5000), principal: Principal = viewer, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """The variable names in use (set on a live node or in a live profile) or declared, the most
+    used first: what the UI suggests while a name is typed. At the current revision."""
+    return varsearch.keys_in_use(session, limit)
+
+
+@app.get("/api/v1/vars/values")
+def vars_values(
+    key: str = Query(..., min_length=1, max_length=255, description="The variable name"),
+    limit: int = Query(50, ge=1, le=500),
+    principal: Principal = viewer,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """The distinct values nodes and profiles set for a key themselves, the most used first (for a
+    merge/append key: the contributions, not the folds). At the current revision."""
+    return varsearch.values_in_use(session, key, limit)
+
+
 @app.get("/api/v1/vars/lint")
 def vars_lint(principal: Principal = viewer, session: Session = Depends(get_session)) -> dict[str, Any]:
     """Undeclared keys in the tree that look like typos of a declared key or of a widely used
