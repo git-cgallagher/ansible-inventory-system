@@ -19,7 +19,6 @@ names another ``$schema``; ``format`` is not asserted.
 from __future__ import annotations
 
 import json
-import re
 
 from typing import Any
 
@@ -34,10 +33,6 @@ MAX_REPORTED = 5
 
 class SchemaViolation(ValueError):
     pass
-
-
-# An escaped NUL in JSON text (an even run of backslashes before it is a literal backslash).
-_NUL = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")
 
 
 def same_value(a: Any, b: Any) -> bool:
@@ -65,7 +60,8 @@ def json_value(value: Any) -> Any:
         raise SchemaViolation("not storable: half of a surrogate pair in a string") from exc
     except (TypeError, ValueError) as exc:
         raise SchemaViolation(f"not a JSON value: {exc}") from exc
-    if _NUL.search(text):
+    # Escaped backslashes go first: a literal backslash followed by "u0000" is not a NUL.
+    if "\\u0000" in text.replace("\\\\", ""):
         raise SchemaViolation("not storable: a NUL character in a string")
     return json.loads(text)
 
