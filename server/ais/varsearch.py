@@ -30,6 +30,11 @@ key order in an object does not matter. ``where_set`` compares each node's own v
 contribution); ``host_values`` compares the whole resolved value, which for ``merge`` /
 ``append`` / ``unique_append`` is the folded result (every contribution down the chain), not one
 node's part of it.
+
+A third pair serves suggestions while someone types a variable: ``keys_in_use`` (``GET
+/api/v1/vars/keys``) and ``values_in_use`` (``GET /api/v1/vars/values?key=``). Both count stored
+rows at the current revision and resolve nothing, so for a fold strategy they give the
+contributions, which is what a new value is.
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import Text, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from ais.models import MergeStrategy, Node, NodeKind, NodeVariable, ProfileAttachment, ProfileVariable, VariableDefinition
@@ -250,3 +255,35 @@ def host_values(
         "offset": offset,
         "hosts": items[offset : offset + limit],
     }
+
+
+def keys_in_use(session: Session, limit: int) -> dict[str, Any]:
+    """Every variable name set on a live node or in a live profile, or declared: ``nodes`` and
+    ``profiles`` that set it themselves, most used first, then by name."""
+
+    def counts(model: type[NodeVariable] | type[ProfileVariable]) -> dict[str, int]:
+        return dict(session.execute(select(model.key, func.count()).where(model.deleted_rev.is_(None)).group_by(model.key)).all())
+
+    nodes, held = counts(NodeVariable), counts(ProfileVariable)
+    declared = set(session.scalars(select(VariableDefinition.name)))
+    names = sorted(nodes.keys() | held.keys() | declared, key=lambda k: (-nodes.get(k, 0) - held.get(k, 0), k))
+    return {
+        "revision": current_revision(session),
+        "total": len(names),
+        "keys": [{"key": k, "nodes": nodes.get(k, 0), "profiles": held.get(k, 0), "declared": k in declared} for k in names[:limit]],
+    }
+
+
+def values_in_use(session: Session, key: str, limit: int) -> dict[str, Any]:
+    """The distinct values of ``key`` as nodes and profiles store them, most used first. Grouped
+    as text in SQL (``json`` has no equality on PostgreSQL), then by ``canonical``, because the
+    stored text keeps an object's key order."""
+    found: dict[str, dict[str, Any]] = {}
+    for field, model in (("nodes", NodeVariable), ("profiles", ProfileVariable)):
+        stored = cast(model.value, Text)
+        for raw, n in session.execute(select(stored, func.count()).where(model.key == key, model.deleted_rev.is_(None)).group_by(stored)):
+            value = json.loads(raw)
+            entry = found.setdefault(canonical(value), {"value": value, "nodes": 0, "profiles": 0})
+            entry[field] += n
+    ordered = sorted(found.items(), key=lambda e: (-e[1]["nodes"] - e[1]["profiles"], e[0]))
+    return {"revision": current_revision(session), "key": key, "total": len(ordered), "values": [entry for _, entry in ordered[:limit]]}

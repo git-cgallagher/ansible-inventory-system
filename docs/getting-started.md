@@ -395,6 +395,10 @@ change](#preview-a-change)). The page shows
 each inherited value greyed out, with the node it comes from. If someone saved first, the page
 says so, reloads, and keeps your text for you to re-apply.
 
+**Tree** works like a file manager. Click a group to select it; click its arrow or double-click it
+to open or close it. A group's page lists its contents, child groups first and then hosts: click
+one to go deeper, and use the path at the top to go back up.
+
 **Map** draws the same inventory left to right, one column per level. Click a group to open the
 next level and click it again to close it, or use the arrow keys and Enter. Groups are blue and
 hosts are orange, here and in the tree. Each group shows the
@@ -409,6 +413,10 @@ be hard to read are lightened or darkened, and the page warns when groups and ho
 alike. To pass a theme on, copy the line under "Share this theme"; pasting one there applies it.
 The choice is saved with your account, so it follows you to any browser you sign in on. It is not
 inventory data: it makes no revision, though the audit log records it (`user.look`).
+
+While you type a variable's name, the editor suggests names already in use or declared, and for its
+value the ones other nodes and profiles set, the most used first. Use the arrow keys and Enter, or
+click; Alt+↓ shows the list without typing. You can always type something new.
 
 To add variables in bulk, use **Add group_vars** (**Add host_vars** on a host) and paste the YAML
 of a `group_vars` file. **Preview** says how many variables it sets, which of them were already

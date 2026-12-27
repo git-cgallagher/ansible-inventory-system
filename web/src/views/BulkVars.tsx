@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { ImpactSummary } from "../components";
+import { Suggest } from "../Suggest";
 import type { ImportResult, InvNode } from "../types";
 import { KEY_RE, parseObject } from "../value";
+import { completeVars, keyAt, useVarSuggestions } from "../varSuggest";
 
 /** Variables as a YAML mapping (a group_vars or host_vars file; JSON works too). Throws an
  * Error naming the first key Ansible would not accept. */
@@ -11,6 +13,23 @@ export function parseVars(text: string): Record<string, unknown> {
   const bad = Object.keys(vars).find((k) => !KEY_RE.test(k));
   if (bad !== undefined) throw new Error(`${JSON.stringify(bad)} is not a valid Ansible variable name (letters, digits, _; not starting with a digit).`);
   return vars;
+}
+
+/** A text area for variables as YAML, suggesting names and values already in use. */
+export function VarsArea(props: { label: string; value: string; onChange: (text: string) => void; rows: number; placeholder: string; autoFocus?: boolean }) {
+  const suggest = useVarSuggestions();
+  return (
+    <Suggest
+      {...props}
+      multiline
+      noWrap
+      complete={(text, caret, asked) => completeVars(suggest, text, caret, asked)}
+      load={(text, caret) => {
+        const key = keyAt(text, caret);
+        if (key) suggest.load(key);
+      }}
+    />
+  );
 }
 
 /** The import tree that sets `vars` on `node` and names its ancestors only as structure: an
@@ -79,18 +98,18 @@ export function BulkVars(props: {
     <form className="editor" onSubmit={run} onKeyDown={(e) => e.key === "Escape" && props.onCancel()} aria-label={`Add ${what}`}>
       <p className="muted hint">
         Paste a <code>{what}</code> file. Its keys are set on <code>{node.path}</code> in one revision; keys you leave out stay as they are.
+        Names and values already in use are suggested as you type (Alt+↓ shows them all).
       </p>
-      <textarea
+      <VarsArea
+        label={`${what} (YAML)`}
         value={text}
-        onChange={(e) => {
-          setText(e.target.value);
+        onChange={(v) => {
+          setText(v);
           setReady(null);
         }}
         rows={Math.min(20, Math.max(6, text.split("\n").length + 1))}
         placeholder={"http_port: 8080\npackages:\n  - nginx"}
-        spellCheck={false}
         autoFocus
-        aria-label={`${what} (YAML)`}
       />
       {problem && (
         <p className="error" role="alert">

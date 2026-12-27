@@ -2,14 +2,17 @@ import { useState, type KeyboardEvent } from "react";
 import { api } from "../api";
 import { ImpactSummary, StrategyBadge } from "../components";
 import { useApp } from "../context";
+import { Suggest } from "../Suggest";
 import type { InvNode, WriteResult } from "../types";
 import { formatValue, KEY_RE, parseValue, type Format } from "../value";
+import { matchingValues, usedBy, useVarSuggestions } from "../varSuggest";
 
 /** Edit one key at one node as JSON or YAML. Save first asks the server for a dry run
  * (`If-Match` = the revision the page shows) and shows how many hosts the value changes;
  * "Confirm save" then writes with `If-Match` = that preview's revision, so a change made in
  * between refuses (409). On a stale 409 the parent reloads and this form keeps the text so
- * the change can be re-applied. Any edit drops the preview. */
+ * the change can be re-applied. Any edit drops the preview.
+ * The key and the value suggest what the inventory already uses (`varSuggest.ts`). */
 export function VarEditor(props: {
   /** The node the value is set on; or `url`, the value's write URL without the key (a profile's). */
   node?: InvNode;
@@ -30,6 +33,10 @@ export function VarEditor(props: {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<WriteResult | null>(null);
   const def = defs.get(key);
+  const suggest = useVarSuggestions();
+  const blank = ["", '""', "null"].includes(text.trim()); // a new variable starts as ""
+  const completeValue = () =>
+    matchingValues(suggest.values(key), blank ? "" : text, format).map((v) => ({ label: v.label, detail: usedBy(v), text: formatValue(v.value, format) }));
 
   const switchTo = (next: Format) => {
     if (next === format) return;
@@ -89,22 +96,22 @@ export function VarEditor(props: {
         ) : (
           <label>
             Key{" "}
-            <input
+            <Suggest
+              label="Key"
               value={key}
-              onChange={(e) => {
-                setKey(e.target.value.trim());
+              onChange={(v) => {
+                setKey(v.trim());
                 setPreview(null);
               }}
-              list="declared-vars"
+              complete={(typed) =>
+                suggest
+                  .names(typed)
+                  .filter((k) => k.key !== typed)
+                  .map((k) => ({ label: k.key, detail: usedBy(k), text: k.key }))
+              }
               required
               autoFocus={!props.presetKey}
-              aria-label="Key"
             />
-            <datalist id="declared-vars">
-              {[...defs.keys()].map((d) => (
-                <option key={d} value={d} />
-              ))}
-            </datalist>
           </label>
         )}
         {key && <StrategyBadge name={key} />}
@@ -122,15 +129,18 @@ export function VarEditor(props: {
           {def.merge_strategy === "merge" ? "Merged key by key" : def.merge_strategy === "append" ? "Appended" : "Appended without duplicates"} onto what {props.url ? "each node it is attached to inherits" : "this node inherits"}; write only this level's contribution.
         </p>
       )}
-      <textarea
+      <Suggest
+        multiline
+        label="Value"
         value={text}
-        onChange={(e) => {
-          setText(e.target.value);
+        onChange={(v) => {
+          setText(v);
           setPreview(null);
         }}
+        complete={completeValue}
+        load={() => suggest.load(key)}
+        openOnFocus={blank && !props.keyName}
         rows={Math.min(16, Math.max(3, text.split("\n").length + 1))}
-        spellCheck={false}
-        aria-label="Value"
         autoFocus={Boolean(props.keyName || props.presetKey)}
       />
       {problem && (
@@ -154,7 +164,7 @@ export function VarEditor(props: {
           Cancel
         </button>
         <span className="muted">
-          based on revision {preview?.revision ?? props.revision} · Esc cancels · Ctrl/⌘+Enter {preview ? "confirms" : "saves"}
+          based on revision {preview?.revision ?? props.revision} · Alt+↓ suggests values · Esc cancels · Ctrl/⌘+Enter {preview ? "confirms" : "saves"}
         </span>
       </div>
     </form>

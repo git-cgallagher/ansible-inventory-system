@@ -4,9 +4,11 @@ import { ImpactSummary, Notice, Spinner, StrategyBadge, Value } from "../compone
 import { useApp } from "../context";
 import { NodePicker, NON_HOST_KINDS } from "../NodePicker";
 import { href, navigate } from "../router";
+import { Suggest } from "../Suggest";
 import type { ConsolidationPlan, ConsolidationResult, Suggestions } from "../types";
 import { canEdit } from "../types";
 import { formatValue, parseValue, same, short } from "../value";
+import { usedBy, useVarSuggestions } from "../varSuggest";
 
 const PAGE = 50;
 
@@ -51,7 +53,7 @@ export function ConsolidateView({ params }: { params: URLSearchParams }) {
 }
 
 function Choose({ params }: { params: URLSearchParams }) {
-  const { defs } = useApp();
+  const suggest = useVarSuggestions();
   const [name, setName] = useState(params.get("key") ?? "");
   const [target, setTarget] = useState(params.get("target") ?? "");
   const submit = (e: FormEvent) => {
@@ -62,12 +64,18 @@ function Choose({ params }: { params: URLSearchParams }) {
     <form className="filters choose" onSubmit={submit} aria-label="Choose a variable">
       <label>
         variable
-        <input value={name} onChange={(e) => setName(e.target.value.trim())} list="consolidate-vars" aria-label="Variable" placeholder="any" />
-        <datalist id="consolidate-vars">
-          {[...defs.keys()].map((d) => (
-            <option key={d} value={d} />
-          ))}
-        </datalist>
+        <Suggest
+          label="Variable"
+          value={name}
+          onChange={(v) => setName(v.trim())}
+          complete={(typed) =>
+            suggest
+              .names(typed)
+              .filter((k) => k.key !== typed)
+              .map((k) => ({ label: k.key, detail: usedBy(k), text: k.key }))
+          }
+          placeholder="any"
+        />
       </label>
       <label>
         move up to

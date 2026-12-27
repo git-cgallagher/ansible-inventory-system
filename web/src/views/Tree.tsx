@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api, errorText } from "../api";
 import { Notice, Spinner } from "../components";
+import { KindIcon } from "../KindIcon";
 import { navigate } from "../router";
 import type { InvNode } from "../types";
+import { PathBar } from "./Contents";
 import { NodeDetail } from "./NodeDetail";
 
 const expandable = (n: InvNode) => n.kind !== "host";
 
-/** Lazy tree (children fetched per node on expand) with WAI-ARIA tree keyboard support:
+/** Lazy tree (children fetched per node on expand) that works like a file manager's folder pane:
+ * a click selects, the arrow or a double-click opens and closes. With WAI-ARIA tree keyboard support:
  * Up/Down move, Right expands or enters, Left collapses or goes to the parent,
  * Home/End jump, Enter/Space open the node. The selection lives in the URL by path. */
 export function TreeView({ path }: { path: string | null }) {
@@ -40,7 +43,8 @@ export function TreeView({ path }: { path: string | null }) {
       if (kidsRef.current.has(id)) return;
       setLoading((s) => new Set(s).add(id));
       try {
-        const rows = await api<InvNode[]>(`/api/v1/nodes/${id}/children`);
+        const all = await api<InvNode[]>(`/api/v1/nodes/${id}/children`);
+        const rows = [...all.filter(expandable), ...all.filter((n) => !expandable(n))]; // groups first, like folders
         addNodes(rows);
         const next = new Map(kidsRef.current).set(
           id,
@@ -197,6 +201,7 @@ export function TreeView({ path }: { path: string | null }) {
         aria-expanded={expandable(n) ? open : undefined}
         aria-selected={n.path === selectedPath}
         aria-label={n.name}
+        style={{ "--depth": n.depth } as CSSProperties}
         tabIndex={id === focusId ? 0 : -1}
         ref={(el) => {
           if (el) itemRefs.current.set(id, el);
@@ -208,23 +213,30 @@ export function TreeView({ path }: { path: string | null }) {
       >
         <div
           className={`row${n.path === selectedPath ? " selected" : ""}`}
-          style={{ paddingLeft: `${n.depth * 1.1 + 0.3}rem` }}
           onClick={() => {
             setFocusId(id);
             navigate("tree", { path: n.path });
           }}
+          onDoubleClick={() => expandable(n) && setOpen(id, !open)}
         >
           <span
-            className="twisty"
+            className={`twisty${expandable(n) ? "" : " none"}`}
             aria-hidden="true"
+            title={expandable(n) ? (open ? "Close" : "Open") : undefined}
+            onDoubleClick={(e) => e.stopPropagation()} // two quick clicks already did both
             onClick={(e) => {
               if (!expandable(n)) return;
               e.stopPropagation();
               setOpen(id, !open);
             }}
           >
-            {expandable(n) ? (open ? "▾" : "▸") : "·"}
+            {expandable(n) && (
+              <svg viewBox="0 0 16 16" width="16" height="16" className={open ? "open" : ""}>
+                <path d="M6 3.5 10.5 8 6 12.5" />
+              </svg>
+            )}
           </span>
+          <KindIcon kind={n.kind} open={open} />
           <span className="name">{n.name}</span>
           <span className={`kind kind-${n.kind}`}>{n.kind}</span>
           {n.inventory_name && <span className="muted"> as {n.inventory_name}</span>}
@@ -232,12 +244,12 @@ export function TreeView({ path }: { path: string | null }) {
         {open && (
           <ul role="group">
             {loading.has(id) && !children && (
-              <li role="none" className="muted row" style={{ paddingLeft: `${(n.depth + 1) * 1.1 + 1.3}rem` }}>
+              <li role="none" className="muted row note">
                 Loading…
               </li>
             )}
             {children?.length === 0 && (
-              <li role="none" className="muted row" style={{ paddingLeft: `${(n.depth + 1) * 1.1 + 1.3}rem` }}>
+              <li role="none" className="muted row note">
                 no children
               </li>
             )}
@@ -266,6 +278,7 @@ export function TreeView({ path }: { path: string | null }) {
             {notice}
           </Notice>
         )}
+        <PathBar path={selectedPath} />
         {selected && <NodeDetail key={selected.id} node={selected} onStructure={onStructure} />}
       </section>
     </div>

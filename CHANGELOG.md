@@ -23,6 +23,13 @@
   needs a browser with CSS `light-dark()` (Chrome 123, Firefox 120, Safari 17.5 or newer).
 - **Web UI: "Add group_vars" / "Add host_vars"**: paste a YAML block onto a node, preview the hosts
   it changes, and set every key in one revision. "Add child" takes initial variables the same way.
+- **Web UI: suggestions for variable names and values** in the variable editor (nodes and profiles),
+  "Add group_vars" and "Add child": names in use or declared, then the values nodes and profiles
+  already set for that name, most used first. Backed by the new `GET /api/v1/vars/keys` and
+  `GET /api/v1/vars/values?key=` (viewer).
+- **Web UI: the tree works like a file manager.** Folder and host icons, guide lines, a larger arrow,
+  double-click to open or close a group, groups before hosts; a group's page lists its contents and
+  has a clickable path.
 - **`ansible -i plugin.py`: an executable inventory script** (`inventory/plugin.py`). One file,
   Python standard library only, for controllers without the collection. Same export, groups,
   variables and ETag store as the `db` plugin; settings come from the environment (`AIS_URL`,

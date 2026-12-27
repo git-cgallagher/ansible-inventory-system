@@ -363,3 +363,43 @@ def test_cli_vars(tmp_path):
 
     doc = json.loads(_ais(db, "vars", "packages", "--hosts", "--json", "--subtree", "all.federal"))
     assert {h["host"]: h["value"] for h in doc["hosts"]} == {"fed-edge01": ["vim", "curl", "aide", "haproxy"], "fed-web01": ["vim", "curl", "aide"]}
+
+
+# ------------------------------------------------------------ names and values in use
+
+
+def _in_use(client: AuthClient, what: str, **params):
+    r = client.get(f"/api/v1/vars/{what}", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_keys_in_use_counts_nodes_and_profiles_most_used_first(deep, viewer, editor):
+    keys = {k["key"]: k for k in _in_use(viewer, "keys")["keys"]}
+    assert keys["drv"] == {"key": "drv", "nodes": 4, "profiles": 0, "declared": True}
+    rev = editor.put("/api/v1/profiles/p1", json={"vars": {"drv": "550.90", "only_p": 1}}, if_match=deep).json()["revision"]
+    rev = editor.put("/api/v1/variables/unset", json={"merge_strategy": "replace"}, if_match=rev).json()["revision"]
+    out = _in_use(viewer, "keys")
+    assert (out["revision"], out["total"]) == (rev, 6)
+    got = [(k["key"], k["nodes"], k["profiles"], k["declared"]) for k in out["keys"]]
+    want = {"drv": (4, 1, True), "only_p": (0, 1, False), "unset": (0, 0, True)}
+    assert {k: rest for k, *rest in ((g[0], *g[1:]) for g in got) if k in want} == {k: list(v) for k, v in want.items()}
+    assert got == sorted(got, key=lambda g: (-g[1] - g[2], g[0]))
+    assert len(_in_use(viewer, "keys", limit=2)["keys"]) == 2
+
+
+def test_values_in_use_are_contributions_by_type_and_only_live(deep, viewer, editor, anon):
+    editor.put("/api/v1/profiles/p1", json={"vars": {"drv": "550.90"}}, if_match=deep)
+    values = _in_use(viewer, "values", key="drv")["values"]
+    assert [(v["value"], v["nodes"], v["profiles"]) for v in values] == [("550.90", 2, 1), ("560.35", 1, 0), (550.9, 1, 0)]
+    assert [1, 2, 1, 3] not in [v["value"] for v in _in_use(viewer, "values", key="lst")["values"]]  # never a fold
+
+    # the same object with its keys in another order is the same value; a replaced value is gone
+    h2 = viewer.get("/api/v1/nodes/all.b1.prod.dc1.g1.g2.g3.h2").json()["id"]
+    h6 = viewer.get("/api/v1/nodes/all.b2.dev.dc9.h6").json()["id"]
+    for node, value in ((h2, {"a": 1, "b": 2}), (h6, {"b": 2, "a": 1}), (h6, None), (h6, {"b": 2, "a": 1})):
+        assert editor.put(f"/api/v1/nodes/{node}/vars/obj", json={"value": value}, if_match=current_rev(editor)).status_code == 200
+    assert [(v["value"], v["nodes"]) for v in _in_use(viewer, "values", key="obj")["values"]] == [({"a": 1, "b": 2}, 2)]
+    assert _in_use(viewer, "values", key="nope")["values"] == []
+    assert anon.get("/api/v1/vars/values", params={"key": "drv"}).status_code == 401
+    assert anon.get("/api/v1/vars/keys").status_code == 401
