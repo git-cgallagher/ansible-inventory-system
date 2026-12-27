@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from ais import __version__, api_auth, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, profiles, varsearch
+from ais import __version__, api_auth, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, profiles, varsearch
 from ais.auth import Principal, require
 from ais.db import get_session, init_db
 from ais.importer import ImportError_, import_tree_report, live_node_by_path
@@ -58,6 +58,7 @@ app.include_router(api_write.router)
 app.include_router(api_tags.router)
 app.include_router(api_profiles.router)
 app.include_router(api_revert.router)
+app.include_router(api_consolidate.router)
 app.include_router(oidc.router)
 
 viewer = Depends(require(Role.viewer))

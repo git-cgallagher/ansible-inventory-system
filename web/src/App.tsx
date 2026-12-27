@@ -14,6 +14,7 @@ import { RevisionsView } from "./views/Revisions";
 import { AuditView } from "./views/Audit";
 import { VariablesView } from "./views/Variables";
 import { SearchView } from "./views/Search";
+import { ConsolidateView } from "./views/Consolidate";
 import { TagsView } from "./views/Tags";
 import { ProfilesView } from "./views/Profiles";
 import { TokensView } from "./views/Tokens";
@@ -27,6 +28,7 @@ const VIEWS: { id: string; label: string; editorOnly?: boolean }[] = [
   { id: "variables", label: "Variables" },
   { id: "profiles", label: "Profiles" },
   { id: "search", label: "Search" },
+  { id: "consolidate", label: "Consolidate" },
   { id: "tags", label: "Tags" },
   { id: "diff", label: "Diff" },
   { id: "revisions", label: "Revisions" },
@@ -108,6 +110,9 @@ export default function App() {
       break;
     case "search":
       body = <SearchView params={route.params} />;
+      break;
+    case "consolidate":
+      body = <ConsolidateView params={route.params} />;
       break;
     case "variables":
       body = <VariablesView />;

@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- **Consolidation: move a repeated variable up the tree.** The new Consolidate page lists values
+  that several groups or hosts repeat and that one group above could set once. For each it asks
+  before it changes anything: which nodes lose their copy, which keep another value, and, for every
+  branch that does not set the variable, whether it inherits the value or gets an override (with a
+  suggestion). The move is previewed host by host, is one revision, and one revert undoes it. Node
+  pages have "move up" on each variable and offer the move when a value you save repeats a
+  neighbor's. API: `GET /api/v1/consolidations`, `GET /api/v1/consolidations/plan` (viewer),
+  `POST /api/v1/consolidations` (editor, `If-Match`, `dry_run`). No migration.
 - **Web UI: a Map page.** The inventory drawn as a clickable map, one column per level, with the
   hosts below and the variables set at each group (groups blue, hosts orange, also in the tree); the selected node's page is under it. Backed
   by the new `GET /api/v1/nodes/{id-or-path}/map?offset=&limit=` (viewer): a node and a page of

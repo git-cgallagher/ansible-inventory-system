@@ -194,6 +194,13 @@ def _import_profiles(c, rev):
     return c.post("/api/v1/import", json={"tree": tree}, if_match=rev)
 
 
+def _consolidate(c, rev):
+    # Both data centers' own value goes up to prod; the hosts below keep theirs.
+    for path in (EAST, WEST):
+        rev = c.put(f"/api/v1/nodes/{_id(c, path)}/vars/dns_domain", json={"value": "example.com"}, if_match=rev).json()["revision"]
+    return c.post("/api/v1/consolidations", json={"key": "dns_domain", "target": EAST.rpartition(".")[0]}, if_match=rev)
+
+
 KINDS: dict[str, Callable] = {
     "variable.set new key": _var_new,
     "variable.set changed value": _var_change,
