@@ -129,7 +129,7 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   id columns are `integer`), which no SQLite run shows.
 - **Every `/api/v1` route needs a principal** (`Depends(require(Role.x))`); reads = viewer,
   writes = editor, users = admin, **audit = editor** (viewers must not see who changed what, or
-  the failed-login e-mails). `/healthz` is the only open route with data (`/docs`, `/openapi.json` and the UI's files hold none). There is deliberately no
+  the failed-login e-mails). `/healthz` and `/readyz` are the only open routes with data (`/docs`, `/openapi.json` and the UI's files hold none); `/readyz` never says why it fails, the log does. There is deliberately no
   "auth off" switch.
 - **The render never reaches the server** (`ais.render._guard`). It runs for any viewer, on
   values a viewer sends, so its Templar runs no lookups, refuses `SERVER_FILTERS`/`SERVER_TESTS`
@@ -596,6 +596,11 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `ansible.module_utils.testing.patch_module_args` (ansible-core 2.19+), and `exit_json`/
   `fail_json` are patched to raise. `tests/sanity/ignore-2.*.txt` only waive the GPLv3-header
   check (the collection is MIT).
+- `server/ais/health.py` — `ready` (`/readyz`; the image's `HEALTHCHECK` asks it) and `report`
+  (`GET /system/health`, admin): process (`psutil`; `CpuMeter` = CPU between two readings, shared by all
+  callers), database size, history lag, and `checks`, the verdicts. What the API cannot see is
+  null and `unknown`, never its own container's value (PostgreSQL's disk). Keep it cheap to poll: no
+  table counts. `/healthz` stays "the process runs". Tests: `tests/test_health.py`.
 - `server/ais/api.py` (end) — `web_dir()` (`AIS_WEB_DIR` or `ais/static`), `GET /`, `GET /assets/…`;
   `/healthz` reports `oidc`. `ais/oidc.py` `ui_handoff()`: with `/login?ui=1` the callback answers
   with a page that puts the session into `sessionStorage['ais.session']` and goes to `/`.

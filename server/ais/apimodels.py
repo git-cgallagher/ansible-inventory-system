@@ -63,6 +63,65 @@ class Health(BaseModel):
     oidc: bool = Field(description="Single sign-on is configured")
 
 
+class Ready(BaseModel):
+    status: Literal["ok"]
+
+
+class HealthCheck(BaseModel):
+    name: Literal["database", "memory", "disk", "history"]
+    status: Literal["ok", "warning", "failed", "unknown"] = Field(description="`unknown`: the server cannot see this")
+    message: str
+
+
+class ProcessHealth(BaseModel):
+    """The API process only, not the machine and not PostgreSQL."""
+
+    started_at: dt.datetime
+    uptime_seconds: int
+    cpu_percent: float = Field(description="Percent of one core, over the last `cpu_window_seconds`; can exceed 100")
+    cpu_window_seconds: float = Field(description="Time since the reading before this one (or since the start)")
+    cpu_seconds: float = Field(description="CPU time used since the start")
+    cpu_count: int | None
+    memory_bytes: int = Field(description="Resident memory")
+    memory_limit_bytes: int | None = Field(description="The container's limit; null without one")
+    memory_percent: float | None = Field(description="Of the limit; null without one")
+
+
+class TableSize(BaseModel):
+    name: str
+    size_bytes: int = Field(description="With its indexes")
+
+
+class DatabaseHealth(BaseModel):
+    kind: Literal["postgresql", "sqlite"]
+    version: str
+    started_at: dt.datetime | None = Field(description="Null on SQLite, which has no server")
+    uptime_seconds: int | None
+    size_bytes: int = Field(description="On disk, history included")
+    tables: list[TableSize] = Field(description="Largest first; empty on SQLite")
+    disk_total_bytes: int | None = Field(description="Of the disk the database is on; null on PostgreSQL, whose disk the API cannot see")
+    disk_free_bytes: int | None
+
+
+class HistoryHealth(BaseModel):
+    """The background task that stores each host's history."""
+
+    enabled: bool
+    running: bool
+    revision: int = Field(description="The newest revision")
+    passed: int = Field(description="The newest revision the task has handled")
+    behind_seconds: int = Field(description="Age of the oldest revision still to handle; 0 when there is none")
+
+
+class SystemHealth(BaseModel):
+    status: Literal["ok", "warning", "failed"] = Field(description="The worst of `checks`; `unknown` does not count")
+    version: str
+    checks: list[HealthCheck]
+    process: ProcessHealth
+    database: DatabaseHealth
+    history: HistoryHealth
+
+
 # ------------------------------------------------------------------------ auth
 
 

@@ -79,6 +79,9 @@ jobs:
           if ! curl -sf http://127.0.0.1:8000/healthz; then docker logs ais-ci; exit 1; fi
           curl -sf http://127.0.0.1:8000/ | grep -q '<div id="root">'
           docker exec ais-ci ais snapshots status
+          # The image's own health check must turn healthy (first probe after 30 s).
+          for i in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' ais-ci)" = healthy ] && break; sleep 1; done
+          docker inspect -f '{{.State.Health.Status}}' ais-ci | grep -qx healthy || { docker inspect -f '{{json .State.Health}}' ais-ci; exit 1; }
 
   collection:
     name: collection

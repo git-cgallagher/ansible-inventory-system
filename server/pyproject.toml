@@ -20,6 +20,7 @@ dependencies = [
   "alembic>=1.13",
   "email-validator>=2.0",
   "jsonschema>=4.18",
+  "psutil>=6.0",  # the process's memory and start time, on Linux and macOS (ais.health)
 ]
 
 [project.optional-dependencies]

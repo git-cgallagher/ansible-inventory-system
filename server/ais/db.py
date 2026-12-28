@@ -37,6 +37,10 @@ def make_engine(url: str | None = None) -> Engine:
     kwargs = {}
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}
+    else:
+        # A restarted database leaves dead connections in the pool. Test each one before use, or
+        # the next request gets it and fails with a 500.
+        kwargs["pool_pre_ping"] = True
     engine = create_engine(url, future=True, **kwargs)
     if url.startswith("sqlite"):
 

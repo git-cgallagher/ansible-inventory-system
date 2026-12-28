@@ -18,7 +18,8 @@ def test_anonymous_is_401(anon, seeded):
         assert r.status_code == 401, url
         assert r.headers["WWW-Authenticate"] == "Bearer"
     assert anon.post("/api/v1/render", json={"host": "web01"}).status_code == 401
-    assert anon.get("/healthz").status_code == 200  # the only open route
+    assert anon.get("/healthz").status_code == 200
+    assert anon.get("/readyz").status_code == 200  # the only open routes
 
 
 def test_garbage_token_is_401(engine, seeded):
