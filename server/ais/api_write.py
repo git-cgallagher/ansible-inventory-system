@@ -29,7 +29,7 @@ from ais.audit import current_source
 from ais.locking import IfMatch, begin_write, check_precondition, etag, lock_for_write
 from ais.models import PATH_SEP, MergeStrategy, Node, NodeKind, NodeVariable, ProfileAttachment, Revision, Role, TagMember, VariableDefinition, close_row
 from ais.openapi import op
-from ais.resolver import _under, build_export, current_revision, load_snapshot
+from ais.resolver import _under, check_live_names, current_revision
 from ais.restore import RestoreError, restore_subtree
 
 router = APIRouter(prefix="/api/v1")
@@ -92,9 +92,10 @@ def live_subtree(session: Session, node: Node) -> list[Node]:
 
 
 def check_export(session: Session) -> None:
-    """Reject the pending write if the live tree no longer exports cleanly."""
+    """Reject the pending write if the live tree no longer exports: its names must stay apart
+    (``resolver.check_names``, all that ``build_export`` can refuse)."""
     try:
-        build_export(load_snapshot(session))
+        check_live_names(session)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -227,6 +228,7 @@ class NodeCreate(BaseModel):
     inventory_name: str | None = None
     meta: dict[str, Any] = Field(default_factory=dict)
     vars: dict[str, Any] = Field(default_factory=dict)
+    profiles: list[str] = Field(default_factory=list, description="Profiles to attach, in application order (first = lowest precedence); not for a host")
     message: str | None = None
 
 
@@ -265,10 +267,10 @@ def create_node(
         raise HTTPException(422, "exactly one of parent_id or parent_path is required")
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"create node {req.name}")
     parent = _resolve_parent(session, req.parent_id, req.parent_path)
-    node = make_node(session, rev, parent, req.name, req.kind, inventory_name=req.inventory_name, meta=req.meta, values=req.vars)
+    node = make_node(session, rev, parent, req.name, req.kind, inventory_name=req.inventory_name, meta=req.meta, values=req.vars, attach=req.profiles)
     check_export(session)
     keys = review_keys(session, rev)
-    out = node_out(node, req.vars)
+    out = {**node_out(node, req.vars), "profiles": req.profiles}
     if preview is not None:
         return preview_answer(session, response, preview, rev.id, {"node": phantom(out), **keys})
     _audit(session, principal, rev, "node.create", "node", node.id, None, out)
@@ -276,10 +278,20 @@ def create_node(
 
 
 def make_node(
-    session: Session, rev: Revision, parent: Node, name: str, kind: NodeKind | None, *, inventory_name: str | None, meta: dict[str, Any], values: dict[str, Any]
+    session: Session,
+    rev: Revision,
+    parent: Node,
+    name: str,
+    kind: NodeKind | None,
+    *,
+    inventory_name: str | None,
+    meta: dict[str, Any],
+    values: dict[str, Any],
+    attach: list[str],
 ) -> Node:
-    """Create ``name`` below ``parent`` under ``rev``, with its own variables. Refuses (422/409) a
-    bad name, kind or value, a node that would be too deep and a taken path. Shared by
+    """Create ``name`` below ``parent`` under ``rev``, with its own variables and the profiles in
+    ``attach``. Refuses (422/409/404) a bad name, kind or value, a node that would be too deep, a
+    taken path, and a profile that does not exist or is listed twice, or any on a host. Shared by
     ``POST /nodes`` and ``POST /batch``; the caller runs ``check_export`` and ``review_keys``."""
     kind = kind or infer_kind(parent.depth + 1, None)
     path = f"{parent.path}{PATH_SEP}{name}"
@@ -309,6 +321,11 @@ def make_node(
     session.flush()
     for key, value in values.items():
         _set_var(session, node, key, value, rev)
+    if attach:
+        try:
+            profiles.set_node_profiles(session, rev, node, attach)
+        except profiles.ProfileError as exc:
+            raise HTTPException(exc.status, exc.detail) from exc
     return node
 
 

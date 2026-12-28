@@ -19,7 +19,8 @@ from sqlalchemy import func, select
 
 from ais.models import AuditKey, AuditLog, NodeKind
 from ais.resolver import build_export, load_snapshot, resolve
-from tests.conftest import ansible_inventory, current_rev
+from tests.conftest import SEED, ansible_inventory, current_rev
+from tests.test_revert import _ais, _sql
 
 # ------------------------------------------------------------------ the estate
 
@@ -357,3 +358,81 @@ def test_audit_rows_are_one_per_write(editor, session, seeded):
     session.expire_all()
     rows = list(session.scalars(select(AuditLog.action).where(AuditLog.id > 0).order_by(AuditLog.id)))[before:]
     assert rows == ["profile.create", "profile.attach", "profile.delete"]
+
+
+# ------------------------------------------------- attached with the node (issue 46)
+
+DC1 = "all.commercial.prod.dc1"
+
+
+def _two(editor) -> None:
+    _put(editor, "/api/v1/profiles/low", {"vars": {"level": "low", "only_low": 1}})
+    _put(editor, "/api/v1/profiles/high", {"vars": {"level": "high"}})
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_a_node_is_created_with_its_profiles_in_one_revision(editor, session, seeded, batch):
+    _two(editor)
+    rev = current_rev(editor)
+    if batch:
+        body = {"operations": [{"op": "create_node", "path": f"{DC1}.cache", "profiles": ["low", "high"]}]}
+        r = editor.post("/api/v1/batch", json=body, if_match=rev)
+        assert r.status_code == 200, r.text
+    else:
+        body = {"parent_path": DC1, "name": "cache", "profiles": ["low", "high"]}
+        dry = editor.post("/api/v1/nodes?dry_run=true", json=body)
+        assert dry.status_code == 200 and dry.json()["node"]["profiles"] == ["low", "high"]
+        r = editor.post("/api/v1/nodes", json=body, if_match=rev)
+        assert r.status_code == 201 and r.json()["node"]["profiles"] == ["low", "high"], r.text
+    made = r.json()["revision"]
+    assert editor.get(f"/api/v1/nodes/{DC1}.cache").json()["profiles"] == ["low", "high"]
+    resolved = editor.post("/api/v1/render", json={"path": f"{DC1}.cache", "template": False}).json()["resolved"]
+    assert resolved["level"] == "high" and resolved["only_low"] == 1
+    rows = editor.get(f"/api/v1/audit?revision={made}").json()
+    assert [row["action"] for row in rows] == ["node.create"] and rows[0]["after"]["profiles"] == ["low", "high"]
+
+    r = editor.post(f"/api/v1/revisions/{made}/revert", json={}, if_match=made)
+    assert r.status_code == 201, r.text
+    assert editor.get(f"/api/v1/nodes/{DC1}.cache").status_code == 404
+    undone = r.json()["revision"]
+    r = editor.post(f"/api/v1/revisions/{undone}/revert", json={}, if_match=undone)
+    assert r.status_code == 201, r.text
+    assert editor.get(f"/api/v1/nodes/{DC1}.cache").json()["profiles"] == ["low", "high"]
+
+
+def test_a_node_is_not_created_with_profiles_it_cannot_have(editor, seeded):
+    _two(editor)
+    rev = current_rev(editor)
+    for status, text, body in (
+        (404, "'nope' does not exist", {"name": "cache", "profiles": ["low", "nope"]}),
+        (422, "listed twice", {"name": "cache", "profiles": ["low", "low"]}),
+        (422, "is a host", {"name": "cache01", "kind": "host", "profiles": ["low"]}),
+    ):
+        r = editor.post("/api/v1/nodes", json={"parent_path": f"{DC1}.web", **body}, if_match=rev)
+        assert r.status_code == status and text in r.text, r.text
+    assert current_rev(editor) == rev
+
+
+def test_cli_profiles(tmp_path):
+    db = tmp_path / "ais.db"
+    _ais(db, "import", str(SEED))
+    web = f"{DC1}.web"
+    assert "web-baseline\t2 node(s)\t" in _ais(db, "profiles", "list").stdout
+    assert json.loads(_ais(db, "profiles", "list", "--json").stdout)[0]["attached"] == 2
+    shown = _ais(db, "profiles", "show", "web-baseline").stdout
+    assert "nginx_worker_processes = " in shown and f"  {web} (position 0)" in shown
+    assert json.loads(_ais(db, "profiles", "show", "web-baseline", "--json").stdout)["revision"] == 1
+    assert "does not exist" in _ais(db, "profiles", "show", "nope", ok=False).stderr
+
+    out = _ais(db, "profiles", "detach", "web-baseline", web, "--dry-run").stdout
+    assert f"dry run: profiles of {web}: (none)" in out and "web01: changed" in out
+    assert _sql(db, "SELECT count(*) FROM revision") == [(1,)]
+    out = _ais(db, "profiles", "detach", "web-baseline", web, "--change", "SRE-9", "--message", "by hand").stdout
+    assert out == f"profiles of {web}: (none) (revision 2)\n"
+    assert _sql(db, "SELECT change, message, source FROM revision WHERE id = 2") == [("SRE-9", "by hand", "cli")]
+    assert "is not attached" in _ais(db, "profiles", "detach", "web-baseline", web, ok=False).stderr
+    assert "(revision 3)" in _ais(db, "profiles", "attach", "web-baseline", web).stdout
+    assert "nothing to change (revision 3)" in _ais(db, "profiles", "attach", "web-baseline", web).stdout
+    assert _sql(db, "SELECT action, revision FROM audit_log WHERE revision > 1 ORDER BY id") == [("profile.detach", 2), ("profile.attach", 3)]
+    assert "is a host" in _ais(db, "profiles", "attach", "web-baseline", f"{web}.web01", ok=False).stderr
+    assert "does not exist" in _ais(db, "profiles", "attach", "nope", web, ok=False).stderr

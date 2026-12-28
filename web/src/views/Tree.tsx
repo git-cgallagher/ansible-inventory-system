@@ -8,8 +8,10 @@ import { PathBar } from "./Contents";
 import { NodeDetail } from "./NodeDetail";
 
 const expandable = (n: InvNode) => n.kind !== "host";
+const PAGE = 200; // children per request, and per "show more"
+const moreId = (parent: number) => -parent; // the "show more" row of a group, between node ids in the key handling
 
-/** Lazy tree (children fetched per node on expand) that works like a file manager's folder pane:
+/** Lazy tree (children fetched per node on expand, a page at a time) that works like a file manager's folder pane:
  * a click selects, the arrow or a double-click opens and closes. With WAI-ARIA tree keyboard support:
  * Up/Down move, Right expands or enters, Left collapses or goes to the parent,
  * Home/End jump, Enter/Space open the node. The selection lives in the URL by path. */
@@ -17,6 +19,7 @@ export function TreeView({ path }: { path: string | null }) {
   const selectedPath = path || "all";
   const [nodes, setNodes] = useState<Map<number, InvNode>>(new Map());
   const [kids, setKids] = useState<Map<number, number[]>>(new Map());
+  const [more, setMore] = useState<Map<number, number>>(new Map()); // groups with children left to load -> how many pages were read
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState<Set<number>>(new Set());
   const [rootId, setRootId] = useState<number | null>(null);
@@ -26,10 +29,12 @@ export function TreeView({ path }: { path: string | null }) {
   const [generation, setGeneration] = useState(0);
   const nodesRef = useRef(nodes);
   const kidsRef = useRef(kids);
+  const moreRef = useRef(more);
   const itemRefs = useRef(new Map<number, HTMLLIElement>());
   const moveFocus = useRef(false);
   nodesRef.current = nodes;
   kidsRef.current = kids;
+  moreRef.current = more;
 
   const addNodes = useCallback((list: InvNode[]) => {
     const next = new Map(nodesRef.current);
@@ -38,20 +43,29 @@ export function TreeView({ path }: { path: string | null }) {
     setNodes(next);
   }, []);
 
+  /** The first page of a group's children, or with `next` the page after the ones shown. Groups
+   * come first, like folders. Answers the ids it added. */
   const loadChildren = useCallback(
-    async (id: number) => {
-      if (kidsRef.current.has(id)) return;
+    async (id: number, next = false): Promise<number[]> => {
+      const shown = kidsRef.current.get(id);
+      const pages = moreRef.current.get(id) ?? 0;
+      if (next ? pages === 0 : shown) return [];
       setLoading((s) => new Set(s).add(id));
       try {
-        const all = await api<InvNode[]>(`/api/v1/nodes/${id}/children`);
-        const rows = [...all.filter(expandable), ...all.filter((n) => !expandable(n))]; // groups first, like folders
+        const rows = await api<InvNode[]>(`/api/v1/nodes/${id}/children`, { query: { limit: PAGE, offset: pages * PAGE } });
         addNodes(rows);
-        const next = new Map(kidsRef.current).set(
-          id,
-          rows.map((r) => r.id),
-        );
-        kidsRef.current = next;
-        setKids(next);
+        const had = new Set(kidsRef.current.get(id) ?? []); // a deep link may have shown one of these already
+        const added = rows.map((r) => r.id).filter((r) => !had.has(r));
+        const page = new Set(rows.map((r) => r.id));
+        const all = new Map(kidsRef.current).set(id, [...[...had].filter((k) => !page.has(k)), ...rows.map((r) => r.id)]);
+        kidsRef.current = all;
+        setKids(all);
+        const left = new Map(moreRef.current);
+        if (rows.length === PAGE) left.set(id, pages + 1);
+        else left.delete(id);
+        moreRef.current = left;
+        setMore(left);
+        return added;
       } finally {
         setLoading((s) => {
           const n = new Set(s);
@@ -61,6 +75,18 @@ export function TreeView({ path }: { path: string | null }) {
       }
     },
     [addNodes],
+  );
+
+  const showMore = useCallback(
+    (parent: number) => {
+      loadChildren(parent, true)
+        .then((added) => {
+          moveFocus.current = true;
+          setFocusId(added[0] ?? parent);
+        })
+        .catch((e) => setError(errorText(e)));
+    },
+    [loadChildren],
   );
 
   const setOpen = useCallback(
@@ -95,6 +121,15 @@ export function TreeView({ path }: { path: string | null }) {
           const id = node.id; // not `node` itself: the updater runs after the loop moved on
           await loadChildren(id);
           setExpanded((s) => new Set(s).add(id));
+          const child = parts.slice(0, i + 1).join(".");
+          if (moreRef.current.has(id) && !findByPath(child)) {
+            // Beyond the page: show it after the ones that are, until its own page is loaded.
+            const beyond = await api<InvNode>(`/api/v1/nodes/${encodeURIComponent(child)}`);
+            addNodes([beyond]);
+            const next = new Map(kidsRef.current).set(id, [...(kidsRef.current.get(id) ?? []), beyond.id]);
+            kidsRef.current = next;
+            setKids(next);
+          }
         }
       }
       if (node) setFocusId(node.id);
@@ -117,8 +152,10 @@ export function TreeView({ path }: { path: string | null }) {
   const onStructure = useCallback((next: string, message: string) => {
     nodesRef.current = new Map();
     kidsRef.current = new Map();
+    moreRef.current = new Map();
     setNodes(nodesRef.current);
     setKids(kidsRef.current);
+    setMore(moreRef.current);
     setExpanded(new Set());
     setRootId(null);
     setNotice(message);
@@ -138,18 +175,21 @@ export function TreeView({ path }: { path: string | null }) {
     const out: number[] = [];
     const walk = (id: number) => {
       out.push(id);
-      if (expanded.has(id)) for (const k of kids.get(id) ?? []) walk(k);
+      if (!expanded.has(id)) return;
+      for (const k of kids.get(id) ?? []) walk(k);
+      if (more.has(id)) out.push(moreId(id));
     };
     if (rootId !== null && nodes.has(rootId)) walk(rootId);
     return out;
-  }, [rootId, nodes, kids, expanded]);
+  }, [rootId, nodes, kids, more, expanded]);
 
   const selected = useMemo(() => [...nodes.values()].find((n) => n.path === selectedPath) ?? null, [nodes, selectedPath]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (focusId === null) return;
     const i = visible.indexOf(focusId);
-    const n = nodes.get(focusId);
+    const parent = focusId < 0 ? -focusId : null; // on a "show more" row
+    const n = nodes.get(parent ?? focusId);
     if (i < 0 || !n) return;
     const go = (id: number | undefined) => {
       if (id === undefined) return;
@@ -170,17 +210,20 @@ export function TreeView({ path }: { path: string | null }) {
         go(visible[visible.length - 1]);
         break;
       case "ArrowRight":
+        if (parent !== null) break;
         if (!expandable(n)) break;
         if (!expanded.has(n.id)) setOpen(n.id, true);
         else go((kids.get(n.id) ?? [])[0]);
         break;
       case "ArrowLeft":
-        if (expandable(n) && expanded.has(n.id)) setOpen(n.id, false);
+        if (parent !== null) go(parent);
+        else if (expandable(n) && expanded.has(n.id)) setOpen(n.id, false);
         else if (n.parent_id !== null && nodes.has(n.parent_id)) go(n.parent_id);
         break;
       case "Enter":
       case " ":
-        navigate("tree", { path: n.path });
+        if (parent !== null) showMore(parent);
+        else navigate("tree", { path: n.path });
         break;
       default:
         return;
@@ -254,6 +297,24 @@ export function TreeView({ path }: { path: string | null }) {
               </li>
             )}
             {children?.map(renderItem)}
+            {more.has(id) && (
+              <li
+                role="treeitem"
+                aria-level={n.depth + 2}
+                aria-label={`Show more of ${n.name}`}
+                style={{ "--depth": n.depth + 1 } as CSSProperties}
+                tabIndex={moreId(id) === focusId ? 0 : -1}
+                ref={(el) => {
+                  if (el) itemRefs.current.set(moreId(id), el);
+                  else itemRefs.current.delete(moreId(id));
+                }}
+                onFocus={() => setFocusId(moreId(id))}
+              >
+                <div className="row show-more" onClick={() => !loading.has(id) && showMore(id)}>
+                  {loading.has(id) ? "Loading…" : "Show more…"}
+                </div>
+              </li>
+            )}
           </ul>
         )}
       </li>

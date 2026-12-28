@@ -77,6 +77,70 @@
           - conv.node.vars.packages == ['redis']
           - conv2 is not changed
 
+    - name: Two profiles to attach
+      appalachiancloud.ais.profile:
+        name: "{{ item }}"
+        vars: {it_node_profile: "{{ item }}"}
+      loop: [it-node-low, it-node-high]
+    - name: Attach them in check mode
+      appalachiancloud.ais.node: &profiled
+        path: all.commercial.prod.dc1.it_cache
+        profiles: [it-node-low, it-node-high]
+      check_mode: true
+      register: prof_chk
+    - name: Attach them
+      appalachiancloud.ais.node: *profiled
+      register: prof
+    - name: Attach them again
+      appalachiancloud.ais.node: *profiled
+      register: prof2
+    - name: Another order
+      appalachiancloud.ais.node:
+        path: all.commercial.prod.dc1.it_cache
+        profiles: [it-node-high, it-node-low]
+      register: prof3
+    - name: A task that does not name them leaves them alone
+      appalachiancloud.ais.node:
+        path: all.commercial.prod.dc1.it_cache
+      register: prof4
+    - name: Failure - a profile that does not exist
+      appalachiancloud.ais.node:
+        path: all.commercial.prod.dc1.it_cache
+        profiles: [it-no-such-profile]
+      check_mode: true
+      register: prof_missing
+      ignore_errors: true
+    - name: A new group with a profile, in one write
+      appalachiancloud.ais.node:
+        path: all.commercial.prod.dc1.it_cache.it_shard
+        profiles: [it-node-low]
+      register: prof_new
+    - name: An empty list detaches them
+      appalachiancloud.ais.node:
+        path: "{{ item }}"
+        profiles: []
+      loop: [all.commercial.prod.dc1.it_cache, all.commercial.prod.dc1.it_cache.it_shard]
+      register: prof_none
+    - name: Remove the new group
+      appalachiancloud.ais.node:
+        path: all.commercial.prod.dc1.it_cache.it_shard
+        state: absent
+    - name: Remove the profiles
+      appalachiancloud.ais.profile:
+        name: "{{ item }}"
+        state: absent
+      loop: [it-node-low, it-node-high]
+    - ansible.builtin.assert:
+        that:
+          - prof_chk is changed and prof_chk.diff.before.profiles == []
+          - prof is changed and prof.node.profiles == ['it-node-low', 'it-node-high']
+          - prof2 is not changed
+          - prof3 is changed and prof3.node.profiles == ['it-node-high', 'it-node-low']
+          - prof4 is not changed
+          - prof_missing is failed and prof_missing.status == 404 and 'it-no-such-profile' in prof_missing.msg
+          - prof_new is changed and prof_new.node.profiles == ['it-node-low']
+          - prof_none is changed and prof_none.results | map(attribute='node.profiles') | flatten == []
+
     - name: Purge removes the var not listed
       appalachiancloud.ais.node:
         path: all.commercial.prod.dc1.it_cache

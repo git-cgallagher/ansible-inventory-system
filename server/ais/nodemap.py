@@ -20,6 +20,13 @@ from ais.models import Node, NodeKind, NodeVariable, ProfileAttachment
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
+_HOST_LAST = case((Node.kind == NodeKind.host, 1), else_=0)
+
+
+def child_page(session: Session, node: Node, *, offset: int, limit: int) -> list[Node]:
+    """A page of the live children: groups first, then hosts, each by name (like folders)."""
+    stmt = select(Node).where(Node.parent_id == node.id, Node.deleted_rev.is_(None)).order_by(_HOST_LAST, Node.name, Node.id)
+    return list(session.scalars(stmt.offset(offset).limit(limit)))
 
 
 def _below(session: Session, node: Node) -> dict[int, tuple[int, int]]:
@@ -46,9 +53,8 @@ def node_map(session: Session, node: Node, *, offset: int = 0, limit: int = DEFA
     """(counts by node id for ``node`` and the page, the page). Children come groups first,
     then hosts, each by name. ``limit`` is at most ``MAX_LIMIT``, so the id lists stay short."""
     live_child = (Node.parent_id == node.id, Node.deleted_rev.is_(None))
-    host_last = case((Node.kind == NodeKind.host, 1), else_=0)
-    page = list(session.scalars(select(Node).where(*live_child).order_by(host_last, Node.name, Node.id).offset(offset).limit(limit)))
-    by_kind = dict(session.execute(select(host_last, func.count()).where(*live_child).group_by(host_last)).all())
+    page = child_page(session, node, offset=offset, limit=limit)
+    by_kind = dict(session.execute(select(_HOST_LAST, func.count()).where(*live_child).group_by(_HOST_LAST)).all())
     below = _below(session, node)
     direct_groups, direct_hosts = by_kind.get(0, 0), by_kind.get(1, 0)
 

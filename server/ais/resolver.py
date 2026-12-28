@@ -28,11 +28,12 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from ansible.utils.vars import combine_vars
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from ais.models import (
@@ -372,21 +373,63 @@ def _emitted(snap: Snapshot, node: Node) -> dict[str, Any]:
     return out
 
 
-def build_export(snap: Snapshot, *, sep: str = GROUP_SEP, emit_tags: bool = True) -> dict[str, Any]:
-    groups: dict[str, dict[str, Any]] = {}
-    hosts: dict[str, dict[str, Any]] = {}
-    seen_groups: dict[str, str] = {}
-
-    for node in snap.nodes.values():
+def check_names(nodes: Iterable[Any], tags: Iterable[str], sep: str = GROUP_SEP, *, emit_tags: bool = True) -> None:
+    """Refuse (ValueError) names Ansible could not tell apart: two hosts, two hierarchy groups,
+    two explicit tags, or a tag group and a hierarchy group. ``nodes`` need only ``kind``,
+    ``name``, ``path`` and ``inventory_name``; ``tags`` are the explicit tags with a live member.
+    The one rule behind ``build_export`` and ``check_live_names``."""
+    hosts: set[str] = set()
+    groups: dict[str, str] = {}
+    tag_groups: set[str] = set()
+    for node in nodes:
         if node.kind is NodeKind.host:
             if node.name in hosts:
                 raise ValueError(f"duplicate host name {node.name!r}")
+            hosts.add(node.name)
+            continue
+        gname = group_name(node, sep)
+        if gname in groups:
+            raise ValueError(f"group name collision: {gname!r} from {groups[gname]} and {node.path}")
+        groups[gname] = node.path
+        if node.kind in TAGGED_KINDS:
+            tag_groups.add(tag_group_name(node, sep))
+    if not emit_tags:
+        return
+    explicit: dict[str, str] = {}  # group name -> tag name; ``gpu-canary`` and ``gpu_canary`` collide
+    for tname in tags:
+        gname = sanitize(tname)
+        if gname in explicit:
+            first, second = sorted((explicit[gname], tname))
+            raise ValueError(f"tags {first!r} and {second!r} are both emitted as group {gname!r}")
+        explicit[gname] = tname
+    for tname in sorted(tag_groups | set(explicit)):
+        if tname in groups:
+            raise ValueError(f"tag group {tname!r} collides with a hierarchy group")
+
+
+def check_live_names(session: Session) -> None:
+    """``check_names`` for the live tree (flushed, not committed), without building it: no
+    variables, and of the hosts only names that occur twice, which SQL finds. Every write runs
+    this while it holds the write lock, so it must stay cheap (docs/scale.md)."""
+    cols = (Node.kind, Node.name, Node.path, Node.inventory_name)
+    live = Node.deleted_rev.is_(None)
+    twice = select(Node.name).where(live, Node.kind == NodeKind.host).group_by(Node.name).having(func.count() > 1).limit(1)
+    nodes = list(session.execute(select(*cols).where(live, Node.kind != NodeKind.host).order_by(Node.path)))
+    nodes += session.execute(select(*cols).where(live, Node.kind == NodeKind.host, Node.name.in_(twice.scalar_subquery())))
+    tags = session.scalars(select(Tag.name).join(TagMember, TagMember.tag_id == Tag.id).join(Node, Node.id == TagMember.node_id).where(live).distinct())
+    check_names(nodes, tags)
+
+
+def build_export(snap: Snapshot, *, sep: str = GROUP_SEP, emit_tags: bool = True) -> dict[str, Any]:
+    check_names(snap.nodes.values(), snap.tags, sep, emit_tags=emit_tags)
+    groups: dict[str, dict[str, Any]] = {}
+    hosts: dict[str, dict[str, Any]] = {}
+
+    for node in snap.nodes.values():
+        if node.kind is NodeKind.host:
             hosts[node.name] = {"path": node.path, "vars": _emitted(snap, node)}
             continue
         gname = group_name(node, sep)
-        if gname in seen_groups and seen_groups[gname] != node.path:
-            raise ValueError(f"group name collision: {gname!r} from {seen_groups[gname]} and {node.path}")
-        seen_groups[gname] = node.path
         kids = snap.children(node)
         groups[gname] = {
             "path": node.path,
@@ -414,21 +457,13 @@ def build_export(snap: Snapshot, *, sep: str = GROUP_SEP, emit_tags: bool = True
         for node in snap.nodes.values():
             if node.kind in TAGGED_KINDS:
                 tags.setdefault(tag_group_name(node, sep), []).extend(hosts_under(node))
-        explicit: dict[str, str] = {}  # group name -> tag name; ``gpu-canary`` and ``gpu_canary`` collide
         for tname, node_ids in snap.tags.items():
             members: list[str] = []
             for nid in node_ids:
                 n = snap.nodes[nid]
                 members.extend([n.name] if n.kind is NodeKind.host else hosts_under(n))
-            gname = sanitize(tname)
-            if gname in explicit:
-                first, second = sorted((explicit[gname], tname))
-                raise ValueError(f"tags {first!r} and {second!r} are both emitted as group {gname!r}")
-            explicit[gname] = tname
-            tags.setdefault(gname, []).extend(members)
+            tags.setdefault(sanitize(tname), []).extend(members)
         for tname in list(tags):
-            if tname in groups:
-                raise ValueError(f"tag group {tname!r} collides with a hierarchy group")
             tags[tname] = sorted(set(tags[tname]))
 
     return {"revision": snap.revision, "groups": groups, "hosts": hosts, "tags": tags}

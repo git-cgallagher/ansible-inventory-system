@@ -241,14 +241,7 @@ def nodes(
     if q is not None or kind or limit is not None:
         found = nodesearch.search(session, q or "", kinds=kind, subtree=subtree or None, revision=revision, limit=limit or nodesearch.DEFAULT_LIMIT)
         return [api_write.node_out(n) for n in found]
-    try:
-        snap = load_snapshot(session, revision, subtree)
-    except KeyError:
-        return []
-    rows = sorted(snap.nodes.values(), key=lambda n: n.path)
-    if subtree:
-        rows = [n for n in rows if n.path == subtree or n.path.startswith(subtree + ".")]
-    return [api_write.node_out(n) for n in rows]
+    return [api_write.node_out(n) for n in nodesearch.all_nodes(session, subtree=subtree or None, revision=revision)]
 
 
 @app.get("/api/v1/nodes/{ref}", **op("get_node", "Get a node with its own variables", "Nodes", m.NodeDetail))
@@ -264,8 +257,20 @@ def node(ref: api_write.NodeRef, principal: Principal = viewer, session: Session
 
 
 @app.get("/api/v1/nodes/{ref}/children", **op("list_children", "List a node's direct children", "Nodes", list[m.NodeOut]))
-def children(ref: api_write.NodeRef, principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
+def children(
+    ref: api_write.NodeRef,
+    offset: int = Query(0, ge=0, description="Skip this many children (with `limit`)"),
+    limit: int | None = Query(None, ge=1, le=1000, description="A page of at most this many, groups first, then hosts, each by name; default: every child, by name"),
+    principal: Principal = viewer,
+    session: Session = DbSession,
+) -> list[dict[str, Any]]:
+    """Every direct child by name, or with ``limit`` one page. A page that is not full is the
+    last one."""
     parent = api_write.get_live_node(session, ref)
+    if limit is not None:
+        return [api_write.node_out(n) for n in nodemap.child_page(session, parent, offset=offset, limit=limit)]
+    if offset:
+        raise HTTPException(422, "offset needs a limit")
     rows = session.scalars(select(Node).where(Node.parent_id == parent.id, Node.deleted_rev.is_(None)).order_by(Node.name))
     return [api_write.node_out(n) for n in rows]
 

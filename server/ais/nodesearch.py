@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from sqlalchemy import or_, select
+from sqlalchemy import Row, or_, select
 from sqlalchemy.orm import Session
 
 from ais.models import Node, NodeKind
@@ -36,6 +36,16 @@ MAX_LIMIT = 100
 
 def _escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def all_nodes(session: Session, *, subtree: str | None = None, revision: int | None = None) -> list[Row]:
+    """Every node live at ``revision`` (default: current), or ``subtree`` and what is below it, in
+    path order. Plain rows with the node's columns and nothing else: no variables, no ORM
+    objects, since a script may ask for 100k of them."""
+    stmt = select(*Node.__table__.columns).where(Node.deleted_rev.is_(None) if revision is None else _live_at(Node, revision))
+    if subtree is not None:
+        stmt = stmt.where(or_(Node.path == subtree, _under(session, subtree)))
+    return sorted(session.execute(stmt), key=lambda n: n.path)  # sorted here: databases collate differently
 
 
 def search(

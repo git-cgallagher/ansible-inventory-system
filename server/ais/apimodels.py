@@ -278,8 +278,12 @@ class WrittenKeys(Written):
     warnings_total: int | None = None
 
 
+class WrittenNode(NodeWithVars):
+    profiles: list[str] | None = Field(default=None, description="The profiles attached with it, lowest precedence first (only when it was just created)")
+
+
 class NodeWritten(WrittenKeys):
-    node: NodeWithVars
+    node: WrittenNode
 
 
 class MovedNode(BaseModel):

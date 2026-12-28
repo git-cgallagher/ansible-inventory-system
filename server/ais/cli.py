@@ -11,7 +11,7 @@ from typing import Any
 
 from ais.db import init_db, session_scope
 from ais.importer import ImportError_, import_tree_report
-from ais.resolver import build_export, load_snapshot, resolve
+from ais.resolver import build_export, check_live_names, load_snapshot, resolve
 
 
 def _read_password(args: argparse.Namespace) -> str | None:
@@ -78,6 +78,22 @@ def main(argv: list[str] | None = None) -> int:
     vrs.add_argument("--limit", type=int, help="at most this many rows (default: all)")
     vrs.add_argument("--offset", type=int, default=0)
     vrs.add_argument("--json", action="store_true", help="print the API's JSON document instead of a table")
+    prf = sub.add_parser("profiles", help="list and show profiles, attach them to groups and detach them").add_subparsers(dest="profile_cmd", required=True)
+    pl = prf.add_parser("list", help="every profile, its variables and how many nodes it is attached to (GET /api/v1/profiles)")
+    ps = prf.add_parser("show", help="one profile: its values and where it is attached (GET /api/v1/profiles/NAME)")
+    ps.add_argument("name")
+    ps.add_argument("--revision", type=int, help="as of this revision (default: current)")
+    for q in (pl, ps):
+        q.add_argument("--json", action="store_true", help="print the API's JSON document instead of a table")
+    pa = prf.add_parser("attach", help="attach a profile to a group: last (the highest precedence), or at --position")
+    pa.add_argument("--position", type=int, help="place in the node's list, 0 = lowest precedence; also moves a profile that is attached already")
+    pd = prf.add_parser("detach", help="detach a profile from a group")
+    for q in (pa, pd):
+        q.add_argument("name", help="the profile")
+        q.add_argument("path", help="the group, e.g. all.commercial.prod.dc1.web")
+        q.add_argument("--dry-run", action="store_true", help="show the hosts it would change, write nothing")
+        q.add_argument("--message")
+        q.add_argument("--change", help="change id to record on the revision (like X-AIS-Change)")
     lnt = sub.add_parser("lint", help="list undeclared keys that look like typos of known ones (GET /api/v1/vars/lint); exit 1 when any")
     lnt.add_argument("--json", action="store_true", help="print the API's JSON document instead of lines")
     snp = sub.add_parser("snapshots", help="per-host snapshot history").add_subparsers(dest="snap_cmd", required=True)
@@ -144,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "vars":
         return _vars(args)
+    if args.cmd == "profiles":
+        return _profiles(args) if args.profile_cmd in ("list", "show") else _profile_attach(args)
     if args.cmd == "lint":
         return _lint(args)
     if args.cmd == "snapshots":
@@ -187,7 +205,7 @@ def _import(args: argparse.Namespace) -> int:
         try:
             rev = preview.revision(actor="cli", source="import", message=args.message or "bulk import") if preview else None
             result = import_tree_report(s, tree, actor="cli", message=args.message, rev=rev)
-            build_export(load_snapshot(s))
+            check_live_names(s)
             keys = keycheck.review(s, result.revision.id, strict=keycheck.strict_keys())
         except (ImportError_, ValueError) as exc:  # keycheck.UndeclaredKeys is a ValueError
             s.rollback()
@@ -241,7 +259,7 @@ def _restore(args: argparse.Namespace) -> int:
         try:
             rev = preview.revision(actor="cli", source="cli", message=args.message or f"restore {args.path}") if preview else None
             result = restore_subtree(s, args.path, args.revision, actor="cli", source="cli", message=args.message, rev=rev)
-            build_export(load_snapshot(s))
+            check_live_names(s)
         except (RestoreError, ImportError_, ValueError) as exc:
             s.rollback()
             raise SystemExit(f"restore refused: {exc}")
@@ -293,7 +311,7 @@ def _revert(args: argparse.Namespace) -> int:
             result = revert(
                 s, revisions, actor="cli", source="cli", message=args.message, force=args.force, hosts=args.dry_run, change=args.of_change
             )
-            build_export(load_snapshot(s))
+            check_live_names(s)
         except (RevertError, ValueError) as exc:
             s.rollback()
             raise SystemExit(f"revert refused: {exc}")
@@ -311,6 +329,100 @@ def _revert(args: argparse.Namespace) -> int:
             _print_impact(result.impact)  # type: ignore[arg-type]
             return 0
         print(f"reverted {label} as revision {result.revision.id}: {len(result.operations)} operation(s)")
+    return 0
+
+
+def _profiles(args: argparse.Namespace) -> int:
+    """The CLI twins of ``GET /api/v1/profiles`` and ``GET /api/v1/profiles/{name}``."""
+    from ais import profiles
+    from ais.models import Revision
+    from ais.resolver import current_revision
+
+    with session_scope() as s:
+        if args.profile_cmd == "list":
+            rows = profiles.summaries(s)
+            if args.json:
+                print(json.dumps(rows, indent=2))
+                return 0
+            for r in rows:
+                print(f"{r['name']}\t{r['attached']} node(s)\t{', '.join(r['keys']) or '(no variables)'}\t{r['description'] or ''}")
+            return 0
+        if args.revision is not None and s.get(Revision, args.revision) is None:
+            raise SystemExit(f"revision {args.revision} does not exist")
+        rev = args.revision if args.revision is not None else current_revision(s)
+        doc = profiles.doc(s, args.name, rev)
+        if doc is None:
+            raise SystemExit(f"profile {args.name!r} does not exist at revision {rev}")
+        doc = {**doc, "revision": rev, "attached": profiles.attachments(s, args.name, rev)}
+    if args.json:
+        print(json.dumps(doc, indent=2, default=str))
+        return 0
+    print(f"{doc['name']} at revision {rev}" + (f": {doc['description']}" if doc["description"] else ""))
+    for key, value in doc["vars"].items():
+        print(f"  {key} = {json.dumps(value, ensure_ascii=False)}")
+    print(f"attached to {len(doc['attached'])} node(s)")
+    for a in doc["attached"]:
+        print(f"  {a['path']} (position {a['position']})")
+    return 0
+
+
+def _profile_attach(args: argparse.Namespace) -> int:
+    """The CLI twin of ``PUT``/``DELETE /api/v1/nodes/{ref}/profiles/{name}``: takes the write lock,
+    writes nothing when nothing changes, and leaves the same audit row (``source=cli``)."""
+    from ais import audit, impact, profiles
+    from ais.importer import live_node_by_path
+    from ais.locking import lock_for_write
+    from ais.models import Revision
+    from ais.resolver import current_revision
+
+    attach = args.profile_cmd == "attach"
+    if attach and args.position is not None and args.position < 0:
+        raise SystemExit("--position is 0 or more")
+    init_db()
+    with session_scope() as s:
+        lock_for_write(s)
+        node = live_node_by_path(s, args.path)
+        if node is None:
+            raise SystemExit(f"node {args.path!r} does not exist")
+        current = profiles.node_list(s, node.id)
+        if not attach and args.name not in current:
+            raise SystemExit(f"profile {args.name!r} is not attached to {args.path}")
+        wanted = profiles.with_attached(current, args.name, args.position) if attach else [n for n in current if n != args.name]
+        if wanted == current:
+            print(f"nothing to change (revision {current_revision(s)}): {args.path} has {', '.join(current)}")
+            return 0
+        message = args.message or (f"attach profile {args.name} to {args.path}" if attach else f"detach profile {args.name} from {args.path}")
+        preview = impact.Preview(s) if args.dry_run else None
+        if preview is not None:
+            rev = preview.revision(actor="cli", source="cli", message=message)
+        else:
+            rev = Revision(actor="cli", source="cli", message=message, change=audit.current_change())
+            s.add(rev)
+            s.flush()
+        try:
+            before, after = profiles.set_node_profiles(s, rev, node, wanted)
+        except profiles.ProfileError as exc:
+            s.rollback()
+            raise SystemExit(f"{args.profile_cmd} refused: {exc}")
+        now = f"profiles of {args.path}: {', '.join(after) or '(none)'}"
+        if preview is not None:
+            found = preview.impact(rev.id)
+            s.rollback()
+            print(f"dry run: {now}")
+            _print_impact(found)
+            return 0
+        audit.record(
+            s,
+            actor="cli",
+            action=profiles.attach_action(before, after),
+            target_type="node",
+            target_id=node.id,
+            before={"path": node.path, "profiles": before},
+            after={"path": node.path, "profiles": after},
+            source="cli",
+            revision=rev.id,
+        )
+        print(f"{now} (revision {rev.id})")
     return 0
 
 

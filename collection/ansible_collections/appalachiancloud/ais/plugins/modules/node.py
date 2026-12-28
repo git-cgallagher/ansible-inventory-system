@@ -58,6 +58,16 @@ options:
     description: Remove variables set at the node that are not in O(vars).
     type: bool
     default: false
+  profiles:
+    description:
+      - The profiles of the node (a group), in application order. The first has the lowest precedence, and the node's
+        own variables beat them all. The list is exact, so a profile that is not in it is detached, and an empty list
+        detaches all of them. When omitted, the node's profiles are left alone.
+      - Each profile must exist (M(appalachiancloud.ais.profile)). Hosts have none, so on a host this is an error.
+      - Do not also use O(appalachiancloud.ais.profile#module:attach) for the same node, or the two undo each other.
+    type: list
+    elements: str
+    version_added: "0.5.0"
 extends_documentation_fragment:
   - appalachiancloud.ais.api
   - appalachiancloud.ais.api.write
@@ -70,6 +80,11 @@ EXAMPLES = r"""
     vars:
       redis_port: 6379
       packages: [redis]
+
+- name: A group with its profiles, web-tuning on top of web-baseline
+  appalachiancloud.ais.node:
+    path: all.commercial.prod.dc1.cache
+    profiles: [web-baseline, web-tuning]
 
 - name: A host (kind is required for hosts)
   appalachiancloud.ais.node:
@@ -87,7 +102,7 @@ EXAMPLES = r"""
 
 RETURN = r"""
 node:
-  description: The node as the server returns it (with its live variables); empty when absent.
+  description: The node as the server returns it (with its live variables and its profiles); empty when absent.
   returned: always
   type: dict
 deleted:
@@ -146,6 +161,7 @@ def main():
         vars=dict(type="dict", default={}),
         purge_vars=dict(type="bool", default=False),
         recursive=dict(type="bool", default=False),
+        profiles=dict(type="list", elements="str"),
     )
     module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
     client = Client(module)
@@ -157,7 +173,15 @@ def main():
                          revision=client.revision if client.revision is not None else client.current_revision(),
                          diff=with_impact({"before": {"path": p["path"], "deleted": deleted} if changed else {}, "after": {}}, impact))
     changed, node, diff = ensure_node(
-        client, module, p["path"], kind=p["kind"], inventory_name=p["inventory_name"], meta=p["meta"], variables=p["vars"], purge_vars=p["purge_vars"]
+        client,
+        module,
+        p["path"],
+        kind=p["kind"],
+        inventory_name=p["inventory_name"],
+        meta=p["meta"],
+        variables=p["vars"],
+        purge_vars=p["purge_vars"],
+        profiles=p["profiles"],
     )
     revision = client.revision if client.revision is not None else client.current_revision()
     impact = merge_impacts(client.impacts)  # check mode only

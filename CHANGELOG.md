@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- **Profiles from the group's side** (#46): `profiles` in the `node` module (the exact ordered list),
+  in `POST /api/v1/nodes` and in a batch's `create_node`, so a group and its profiles are one
+  revision. `ais profiles list`, `show`, `attach` and `detach` from the server's shell.
 - **Restore from the web UI** (#40): a `node.delete` row on the Audit page has a restore button, with
   the counts and hosts first. `GET /api/v1/audit?node=<path>` now also finds a deleted node.
 - **A change id for web UI writes** (#41): the "Change" field in the top bar. Reverts leave it out.
@@ -79,6 +82,12 @@
   Consolidate and themes), taken on the example tree.
 
 ### Changed
+- **Writes and previews are much faster on large inventories** (#43). A write used to build the whole
+  export to check its names; it now checks the names alone. On 150,000 hosts a variable write went
+  from 9.0 s to 0.25 s, and the preview of a new key on every host from 12.6 s to 2.6 s
+  (`docs/scale.md`). `GET /api/v1/nodes` no longer reads variables it does not return.
+- **Web UI: the tree loads a group's children 200 at a time** (#43), with "Show more", so a flat group
+  of thousands of hosts opens at once. API: `limit` and `offset` on `GET /nodes/{ref}/children`.
 - **A forced revert follows a node that moved** (#41): its values, `meta` and profile list go back at
   the new path, with a note, instead of being refused. Refusals name the revision in the way.
 - **Variable search finds parts of names and values.** The web UI's Search page, the find box above

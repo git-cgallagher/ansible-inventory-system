@@ -50,11 +50,15 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   closes them; a **restore never rolls a profile back** (`profile_values=False`: it is shared)
   and refuses (409) a profile that no longer exists. No `check_export` on profile writes
   (nothing they change names a group). `load_snapshot(paths=|keys=)` filters attachments and
-  profile values the same way.
+  profile values the same way. A node created **with** profiles (`make_node(attach=)`: `POST /nodes`
+  and the batch's `create_node`) leaves only its `node.create` row, with `profiles` in `after`.
 - **Fold is emitted at every contributing node as the cumulative fold** from the root
   (`resolver.emitted_vars`), the host included when the host itself contributes. Nodes that
   do not contribute emit nothing for the key. Never only at the deepest node.
-- **Group names are qualified** from the path with `_`; collisions are an export error.
+- **Group names are qualified** from the path with `_`; collisions are an export error. The rule is
+  `resolver.check_names`, all that `build_export` can refuse. A write runs it on names alone
+  (`check_live_names`, through `check_export`), never on a whole export: it holds the write lock.
+  A new reason for `build_export` to refuse goes into `check_names`.
 - **Snapshots are written only by the background pass, only on change** (`ais.snapshots`).
   Export and render never write. A host's state at revision R is: the row stored exactly at R;
   else, if R has a `snapshot_pass` row, the host's latest row at or before R; else computed on
@@ -305,7 +309,9 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   lines only). Data: `varsearch.keys_in_use` / `values_in_use`, which count stored contributions
   with SQL and resolve nothing. Group JSON values by `cast(…, Text)`, then `canonical`. A failed lookup
   suggests nothing. A list must not open over a finished block (it would cover the buttons).
-- **The tree lists groups before hosts** (sorted in `Tree.tsx`; `/children` is by name). The arrow
+- **The tree loads 200 children at a time**, groups before hosts (`/children?limit=`,
+  `nodemap.child_page`; without `limit` it is all of them by name). A deep link to a child beyond
+  the loaded pages adds that one. Its "Show more" row is a treeitem with the id `-<parent id>`. The arrow
   stops its `dblclick`, or two quick clicks on it would toggle a third time. A group's `Contents` is
   a page of `/map`, not `/children`.
 - **Themes** (`web/src/theme.ts`, `#/settings`) are four colors. A user's choice is `user_account.look`
@@ -918,14 +924,12 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
 - Reverting the revert of a change set is refused (404 "did not exist at revision") when that set
   created a subtree and, in a later revision, deleted a node in it: `_restore` looks one revision back, where
   that node never was. The first revert is fine.
-- Scale (`docs/scale.md`): every write re-runs the exporter over the whole tree (3.3 s at 100k);
-  so does its dry run. A revert restores one deleted subtree at a time (~0.09 s each at 100k), so
+- Scale (`docs/scale.md`): a dry run holds the write lock while it measures its impact (about 1 s
+  at the root at 100k), and a move writes every node of the branch again. A revert restores one deleted subtree at a time (~0.09 s each at 100k), so
   undoing a batch of 1,000 host deletes takes 92 s under the write lock. `PUT`/`DELETE /variables/{name}` and `DELETE …/vars/{key}` run no `check_export`
   (nothing they change can collide). Loading the
   tree as ORM objects is 2.4 s. `GET /nodes` without `q`/`limit`/`subtree` returns everything
-  (neither the UI nor any module calls it; the `host` module's `find_host` uses the bounded
-  lookup since issue #43). The unbounded list also loads every variable (`load_snapshot`)
-  only to drop them.
+  (neither the UI nor any module calls it), without variables (`nodesearch.all_nodes`).
 - Release: no container image is published (compose builds from the checkout).
 - Release: `release.yml`'s release job has no environment (it needs no secret), which is Chris's
   setting. A main-only environment `release` (deployment branches: `main`), then a PR that adds

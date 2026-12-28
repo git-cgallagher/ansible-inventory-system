@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import random
+
+import pytest
 from sqlalchemy import select
 
 from ais.models import Node, NodeVariable
@@ -138,3 +141,47 @@ def test_import_requires_precondition_and_records_actor(editor, viewer, seeded):
     latest = viewer.get("/api/v1/revisions", params={"limit": 1}).json()[0]
     assert latest == {**latest, "actor": "editor@example.com", "source": "import", "message": "bump ntp"}
     assert viewer.post("/api/v1/render", json={"host": "web01"}).json()["resolved"]["ntp_server"] == "ntp9.example.com"
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_names_check_refuses_what_the_export_refuses(seed, session):
+    """Issue 43: a write checks the names alone (``check_live_names``), not the whole export. On
+    trees with few names to choose from, the two agree: refused or not."""
+    from ais.models import Node, NodeKind, Revision, Tag, TagMember
+    from ais.resolver import build_export, check_live_names, load_snapshot
+
+    rng = random.Random(seed)
+    session.add(Revision(id=1, actor="test", source="test"))
+    session.flush()
+    nodes = [Node(kind=NodeKind.all, name="all", path="all", depth=0, created_rev=1)]
+    session.add(nodes[0])
+    session.flush()
+    for i in range(rng.randrange(4, 12)):
+        parent = rng.choice([n for n in nodes if n.kind is not NodeKind.host])
+        kind = rng.choice([NodeKind.tier, NodeKind.group, NodeKind.group, NodeKind.host])
+        name = rng.choice(["prod", "a", "b", "a_b", "a-b", f"n{i}"]) if kind is not NodeKind.host else rng.choice(["h1", "h2", f"h{i}x", f"h{i}y"])
+        path = f"{parent.path}.{name}"
+        if any(n.path == path for n in nodes):
+            continue
+        named = rng.choice([None, None, None, "tier_prod", f"g{i}"]) if kind is not NodeKind.host else None
+        gone = 1 if rng.random() < 0.1 and kind is NodeKind.host else None
+        node = Node(parent_id=parent.id, kind=kind, name=name, path=path, depth=parent.depth + 1, inventory_name=named, created_rev=1, deleted_rev=gone)
+        session.add(node)
+        session.flush()
+        nodes.append(node)
+    for name in rng.sample(["a-b", "a_b", "x-y", "x_y", "free"], rng.randrange(0, 4)):
+        tag = Tag(name=name)
+        session.add(tag)
+        session.flush()
+        for node in rng.sample(nodes, rng.randrange(0, 2)):
+            session.add(TagMember(tag_id=tag.id, node_id=node.id))
+    session.flush()
+
+    def refusal(check) -> bool:
+        try:
+            check()
+        except ValueError:
+            return True
+        return False
+
+    assert refusal(lambda: check_live_names(session)) == refusal(lambda: build_export(load_snapshot(session)))
