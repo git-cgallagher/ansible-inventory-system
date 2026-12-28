@@ -62,6 +62,10 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   ever write at a revision higher than every earlier pass. History is keyed by `host_name`.
   The worker runs in every API process (`AIS_SNAPSHOTS=off` disables it; tests set that and call
   `run_pass`); a PostgreSQL advisory lock keeps two processes off the same pass.
+  A row's revision is the pass's, not the change's: `list_snapshots` works out `changed_revision`
+  when asked (`_who_changed` resolves the host at the revisions that touched its chain, at most
+  `MAX_RESOLVED` a request) and answers null rather than guess: declarations are not temporal, so
+  no old state can be trusted across a change of one.
 - **Every new or relocated node goes through `importer.check_position`** (depth ≤
   `AIS_MAX_DEPTH`, default 32; path ≤ `MAX_PATH_BYTES` = 1,500). Import, `POST /nodes` and move
   call it; a new write path that creates or re-paths nodes must too. The importer walks with an
@@ -221,7 +225,10 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   rows (`target_id` = `"<node id>/<key>"`, key = everything after the first `/`) and
   `variable_definition` rows (the name); migration 0007 backfilled older rows the same way.
   `GET /audit?key=` without `node` filters on it (`ix_audit_key`). A new row kind about one
-  variable sets it the same way, through `audit.row_key`.
+  variable sets it the same way, through `audit.row_key`. A row that writes many (`audit.MULTI_KEY`:
+  import, node create, delete, restore) lists them in `audit_key`: `record` reads them from the
+  value rows of its revision (`written_keys`), so call it **after** the write; migration 0011
+  filled in older rows. A new write of that kind goes into `MULTI_KEY`. With `node=`, `wrote_key` keeps the ones that touched that node.
 - **A consolidation is ordinary value rows** (`ais.consolidate`, `POST /consolidations`): one
   `variable.unset` per source, then the target's and the overrides' `variable.set`, all under one
   revision (like a revert's, more than one row on purpose). So key history and revert work with no
@@ -289,7 +296,7 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
 - **"Add group_vars" (`BulkVars`) is a `POST /import`** of the node's spine with each ancestor's real
   `kind` (an import infers a missing kind from the depth and refuses a mismatch). It must send
   `If-Match` on the dry run too: an import would re-create a node deleted in between. Its one
-  audit row is an `import`, so `GET /audit?node=&key=` does not list it.
+  audit row is an `import`; `GET /audit?node=&key=` finds it through `audit_key`.
 - **Suggestions are a help, never a gate.** `Suggest.tsx` (text box or area; nothing is picked unless
   highlighted, so Enter and Tab keep their meaning) + `varSuggest.ts` (`completeVars` = top-level YAML
   lines only). Data: `varsearch.keys_in_use` / `values_in_use`, which count stored contributions
@@ -460,7 +467,8 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `snapshot_pass`, `0006` = `revision.change` / `audit_log.change` + `ix_audit_revision`, `0007` =
   `ix_nodevar_key_live (key, deleted_rev)` + `audit_log.key` (backfilled) + `ix_audit_key`, `0008` =
 `pg_trgm` + `ix_node_name_trgm`/`ix_node_path_trgm` (GIN, PostgreSQL only, migration-only like
-`path_ltree`; the drift test skips them by name), `0009` = profiles, `0010` = `user_account.look`). On SQLite
+`path_ltree`; the drift test skips them by name), `0009` = profiles, `0010` = `user_account.look`,
+`0011` = `audit_key` rows for writes of many variables, data only). On SQLite
   `init_db` migrates with `PRAGMA foreign_keys=OFF` and runs `PRAGMA foreign_key_check` before
   turning them back on. `server/alembic.ini` is for hand use only.
 - `server/ais/openapi.py` — `op` (a route's description), `build` (the document), `swagger_page`

@@ -1005,7 +1005,11 @@ Roles are global: there's no "editor of `all.federal` only" yet.
 - **Any revision, exactly:** `ais export --revision 12`, `ais render --host web01 --revision
   12`, or the plugin's `revision:` option.
 - **A host's own history:** `GET /api/v1/hosts/web01/snapshots` lists the revisions where
-  `web01`'s variables actually changed. `GET /api/v1/diff?host=web01&from=12&to=40` says what
+  `web01`'s variables actually changed. A change is stored by a background pass, which may see
+  several writes at once: `revision` is where it was stored, `changed_revision` the write that made
+  it (null when the server cannot tell, for example because a variable's declaration changed in the
+  same span; then it is after `changed_after` and at or before `revision`). `absent` says when the
+  host did not exist. `GET /api/v1/diff?host=web01&from=12&to=40` says what
   changed between two revisions. The UI's Diff page does both.
 - **Who did what:** `GET /api/v1/audit` (editor role) has one row per change and per sign-in,
   token or user event, with before and after values. Filter by actor, action, node (following
@@ -1052,7 +1056,8 @@ Roles are global: there's no "editor of `all.federal` only" yet.
   and the restore. Host snapshots are kept by host name: between the delete and the restore
   the host does not exist (`/hosts/{name}/snapshots/{rev}` and `/diff` answer 404 for those
   revisions), and `/diff` from before the delete to after the restore is `identical`; the
-  background pass stores no new row for a host that came back unchanged. Tag memberships come
+  background pass stores no new row for a host that came back unchanged (the row's `absent` shows
+  the gap). Tag memberships come
   back unless the tag itself was deleted since (`DELETE /tags/{name}` removes every
   membership; a `PUT /tags/{name}` only replaces the live members, so the deleted nodes' stay).
   The two-step path still works too, for a restore into another server or an edited copy:
@@ -1124,7 +1129,8 @@ How to read the answers:
   subtree's hosts inherit from them.
 - **Hosts** gives every host's **resolved** value, exactly what `ais render` and a playbook see,
   with `from`, the deepest node that sets it (for a fold, `sources`: every contributing node,
-  root first). Hosts without the key are counted (`without_key`), not listed. `values` is the
+  root first). Hosts without the key are counted (`without_key`); `missing=true` lists them instead
+  (`ais vars KEY --missing`, the module's `missing: true`, "Hosts without it" on the page). `values` is the
   distribution over the whole scope ("20 hosts on 560.35, 10 on 550.90"), the 50 most common.
 - **`value` is JSON, and the type counts.** `550.90` is the number, `"550.90"` the string, so
   quote a string that looks like a number (on the shell: `--exact --value '"550.90"'`); text that is not
@@ -1139,13 +1145,16 @@ How to read the answers:
   whole scope. The host values are computed at that revision, not read from the stored host
   snapshots, so they are never behind a write. Every host's value takes about 1.5 s at 100,000
   hosts; pass `subtree` to make it a few hundredths of a second ([scale](scale.md)).
+- **null is a value.** A key set to `null` is listed with `value: null`; a key set nowhere is not
+  listed at all. The module cannot tell `value: null` from no `value`, so it has `is_null: true` to
+  look for one, and it returns `defined`: whether anything in scope sets the key.
 - **Audit by key** (`GET /api/v1/audit?key=`, the Audit page's key filter) returns that key's
-  `variable.set`/`variable.unset` rows on every node, the rows its reverts wrote, and its
-  definition's rows, newest first, across moves (the key is stored on the row). Writes that
-  change many keys in one row are **not** found by key: an `import`, a `node.create` with
-  variables, a delete or a restore of a subtree. Find those with `node=`, `action=` or
-  `revision=`. `subtree=` keeps the rows whose recorded path (at the time of the write) is at or
-  below it.
+  `variable.set`/`variable.unset` rows on every node, the rows its reverts wrote, its
+  definition's rows, and the writes that set or removed it among other keys: an `import`, a
+  `node.create` with variables, a delete or a restore of a subtree. Newest first, across moves. A
+  `node.move` is not listed, since it changes no value. With `node=` as well, only what wrote the key
+  on that node, a delete or restore of a group above it included. `subtree=` keeps the rows whose
+  recorded path (at the time of the write) is at or below it; an import has none.
 
 ### Move a repeated value up
 

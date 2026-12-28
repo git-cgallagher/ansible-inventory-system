@@ -352,13 +352,20 @@ def vars_where_set(args: dict[str, Any] = Depends(_search_args), principal: Prin
 
 
 @app.get("/api/v1/vars/hosts", **op("find_host_values", "Which hosts get which value of a variable", "Search", m.HostValues))
-def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
+def vars_hosts(
+    args: dict[str, Any] = Depends(_search_args),
+    missing: bool = Query(False, description="List the hosts that do not have the variable instead (`host` and `path` only; not with `value`)"),
+    principal: Principal = viewer,
+    session: Session = DbSession,
+) -> dict[str, Any]:
     """Which hosts have this value? Every host's resolved value of the key (as a playbook sees
     it), with the node it comes from, paged by path; counts and the value distribution cover
     the whole scope. Computed at the revision, not read from the stored snapshots."""
     _check_revision(session, args["revision"])
+    if missing and args["wanted"].given:
+        raise HTTPException(422, "missing=true lists hosts without the variable, so it takes no value")
     try:
-        return varsearch.host_values(session, args.pop("key"), **args)
+        return varsearch.host_values(session, args.pop("key"), missing=missing, **args)
     except KeyError as exc:
         raise HTTPException(404, key_error_message(exc)) from exc
 
@@ -452,7 +459,7 @@ def audit_log(
     limit: int = Query(50, ge=1, le=1000),
     before: RowId | None = Query(None, description="Only rows with an id below this (paging, newest first)"),
     node: str | None = Query(None, description="A node by id or live path: its rows and its variables' rows under every id it had (moves change ids)"),
-    key: str | None = Query(None, description="A variable's rows (set, unset, its definition, profile changes that touched it) anywhere; with node, only on that node"),
+    key: str | None = Query(None, description="A variable's rows (set, unset, its definition, profile changes that touched it) anywhere; with node, only on that node (its own rows, and the imports, creates, deletes and restores that wrote it there)"),
     subtree: str | None = Query(None, description="Only rows whose recorded path (after, else before) is this path or below it: the path when the row was written"),
     principal: Principal = editor,
     session: Session = DbSession,
@@ -474,7 +481,7 @@ def audit_log(
             raise HTTPException(404, f"node {node!r} does not exist")
         ids = audit.node_lineage(session, n.id)
         if key is not None:
-            stmt = stmt.where(AuditLog.target_type == "node_variable", AuditLog.target_id.in_([f"{i}/{key}" for i in ids]))
+            stmt = stmt.where(or_(and_(AuditLog.target_type == "node_variable", AuditLog.target_id.in_([f"{i}/{key}" for i in ids])), audit.wrote_key(session, ids, key)))
         else:
             # A variable's target_id is "<node id>/<key>"; the prefix is digits and "/" only.
             var_rows = or_(*[AuditLog.target_id.like(f"{i}/%") for i in ids])

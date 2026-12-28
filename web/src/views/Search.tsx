@@ -330,6 +330,9 @@ export function SearchView({ params }: { params: URLSearchParams }) {
               {active.value ? `${hosts.total} of ${hosts.with_key} hosts match` : `${hosts.with_key} hosts have it`}
               {hosts.without_key > 0 && <span className="muted"> · {hosts.without_key} without it</span>}
             </h2>
+            {hosts.without_key > 0 && (
+              <MissingHosts key={`${hosts.key}@${hosts.revision}/${active.subtree}`} variable={hosts.key} revision={hosts.revision} subtree={active.subtree} total={hosts.without_key} />
+            )}
             {hosts.values.length > 0 && (
               <ul className="ops" aria-label="Values">
                 {hosts.values.map((v) => (
@@ -387,5 +390,41 @@ export function SearchView({ params }: { params: URLSearchParams }) {
         </>
       )}
     </div>
+  );
+}
+
+/** The hosts that do not have the variable, fetched when opened. */
+function MissingHosts(props: { variable: string; revision: number; subtree: string; total: number }) {
+  const [rows, setRows] = useState<{ host: string; path: string }[]>([]);
+  const [error, setError] = useState("");
+
+  const more = async () => {
+    try {
+      const page = await api<VarHosts>("/api/v1/vars/hosts", {
+        query: { key: props.variable, revision: props.revision, subtree: props.subtree || undefined, missing: "true", limit: PAGE, offset: rows.length },
+      });
+      setRows([...rows, ...page.hosts]);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  return (
+    <details onToggle={(e) => e.currentTarget.open && rows.length === 0 && more()} data-testid="missing-hosts">
+      <summary>Hosts without it</summary>
+      {error && <Notice kind="error">{error}</Notice>}
+      <ul className="ops" aria-label="Hosts without it">
+        {rows.map((r) => (
+          <li key={r.path}>
+            <a href={href("tree", { path: r.path })}>{r.host}</a> <span className="muted">{r.path}</span>
+          </li>
+        ))}
+      </ul>
+      {rows.length > 0 && rows.length < props.total && (
+        <button type="button" className="secondary" onClick={more}>
+          More hosts ({props.total - rows.length} left)
+        </button>
+      )}
+    </details>
   );
 }

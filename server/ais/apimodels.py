@@ -522,8 +522,8 @@ class WhereSet(SearchHead):
 class HostValue(BaseModel):
     host: str
     path: str
-    value: Any
-    from_: str = Field(alias="from", description="The deepest node that sets it")
+    value: Any = None
+    from_: str | None = Field(default=None, alias="from", description="The deepest node that sets it (absent, like `value`, with `missing`)")
     profile: str | None = None
     source: str | None = None
     sources: list[str] | None = None
@@ -631,10 +631,18 @@ class AuditOut(BaseModel):
     key: str | None
 
 
+class Absence(BaseModel):
+    from_: int = Field(alias="from", description="The revision that deleted the host")
+    to: int | None = Field(description="The revision that brought it back; null while it is gone")
+
+
 class SnapshotRow(BaseModel):
-    revision: int
+    revision: int = Field(description="Where the state was stored: the newest revision when the background pass ran")
+    changed_revision: int | None = Field(description="The revision that made the change; null when it cannot be told")
+    changed_after: int | None = Field(description="The change is after this revision (the pass before), and at or before `revision`")
     resolved_hash: str
     created_at: dt.datetime | None
+    absent: list[Absence] = Field(description="When the host did not exist, after this state and before the next")
 
 
 class SnapshotOut(BaseModel):

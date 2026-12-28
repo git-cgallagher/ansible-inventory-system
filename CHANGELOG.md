@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Added
+- **Which hosts lack a variable** (#42): `GET /api/v1/vars/hosts?missing=true`, `ais vars KEY
+  --missing`, `missing: true` in the `variable_info` module, and "Hosts without it" on the Search page.
+- **`variable_info` can look for a stored null** (#42): `is_null: true`, since Ansible cannot tell
+  `value: null` from no `value`. It also returns `defined`, whether anything in scope sets the key.
 - **Server health: `GET /api/v1/system/health`** (admin). Uptime, CPU and memory of the API process,
   the database's version, uptime and size on disk with its largest tables, free disk space on
   SQLite, and how far the background history is, each judged `ok`, `warning`, `failed` or
@@ -101,6 +105,13 @@
   collection. The license and its copyright line are unchanged.
 
 ### Fixed
+- **A host's history named the wrong revision** (#48). A change made in a burst of writes was listed
+  at the burst's last revision. `GET /api/v1/hosts/{name}/snapshots` now has `changed_revision`, the
+  write that made the change (null when it cannot be told), `changed_after`, and `absent`, the spans
+  in which the host was deleted. The Diff page marks the right revision and names those spans.
+- **Audit by variable missed writes of several variables** (#42): imports, nodes created with
+  variables, deletes and restores. `GET /api/v1/audit?key=` finds them now, also with `node=`.
+  Migration `0011` fills in the existing history when the API starts; it changes no table.
 - **The first request after a PostgreSQL restart was a 500.** The server now tests a pooled connection
   before using it.
 - **Deletes and moves no longer read the whole tree** to find the nodes below one.

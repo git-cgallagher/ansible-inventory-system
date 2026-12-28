@@ -278,8 +278,9 @@ def test_audit_by_key_alone_finds_every_nodes_rows_and_the_definition(deep, edit
         ("definition.set", "drv"),
         ("variable.set", f"{h6}/drv"),
         ("variable.set", f"{g1}/drv"),
+        ("import", "all"),
     ]
-    assert all(a["key"] == "drv" for a in rows)
+    assert all(a["key"] == "drv" for a in rows[:-1]) and rows[-1]["key"] is None
     # paging newest first, and the other filters combine with it
     assert [a["id"] for a in editor.get("/api/v1/audit", params={"key": "drv", "limit": 2, "before": rows[1]["id"]}).json()] == [rows[2]["id"], rows[3]["id"]]
     assert len(editor.get("/api/v1/audit", params={"key": "drv", "action": "variable.set"}).json()) == 3
@@ -291,9 +292,66 @@ def test_audit_by_key_alone_finds_every_nodes_rows_and_the_definition(deep, edit
     moved = editor.get("/api/v1/audit", params={"subtree": "all.b1.prod.dc1.g1b"}).json()
     assert {a["action"] for a in moved} == {"node.move", "variable.set"}
     # with node, still that node's rows across the move
-    assert len(editor.get("/api/v1/audit", params={"node": "all.b1.prod.dc1.g1b", "key": "drv"}).json()) == 2
+    assert len(editor.get("/api/v1/audit", params={"node": "all.b1.prod.dc1.g1b", "key": "drv"}).json()) == 3  # and the import's
     # audit stays editor+
     assert viewer.get("/api/v1/audit", params={"key": "drv"}).status_code == 403
+
+
+def _actions(client, **params) -> list[str]:
+    return [a["action"] for a in client.get("/api/v1/audit", params=params).json()]
+
+
+def _many_key_writes(c, rev: int) -> int:
+    """An import, a create, a batch, a delete and a restore, each writing ``mk`` on ``all.b1.prod.dc1.g1.mkh`` or beside it."""
+    g1 = "all.b1.prod.dc1.g1"
+    rev = c.post("/api/v1/import", json={"tree": {"all": {"vars": {"imp": 1}}, "variables": {"decl": {"merge_strategy": "merge"}}}}, if_match=rev).json()["revision"]
+    rev = c.post("/api/v1/nodes", json={"parent_path": g1, "name": "mkh", "kind": "host", "vars": {"mk": 1, "mk2": 1}}, if_match=rev).json()["revision"]
+    ops = [{"op": "create_node", "path": f"{g1}.mkb", "kind": "host", "vars": {"mk": 2}}, {"op": "create_node", "path": f"{g1}.mkc", "kind": "host", "vars": {"other_k": 2}}]
+    rev = c.post("/api/v1/batch", json={"operations": ops}, if_match=rev).json()["revision"]
+    rev = c.delete(f"/api/v1/nodes/{g1}", params={"recursive": True}, if_match=rev).json()["revision"]
+    return c.post("/api/v1/nodes/restore", json={"path": g1}, if_match=rev).json()["revision"]
+
+
+def test_audit_by_key_finds_the_rows_that_wrote_many(deep, editor):
+    """Issue #42: imports, creates, deletes and restores are found by every key they carry."""
+    _many_key_writes(editor, deep)
+    assert _actions(editor, key="mk") == ["node.restore", "node.delete", "node.create", "node.create"]
+    assert _actions(editor, key="other_k") == ["node.restore", "node.delete", "node.create"]
+    assert _actions(editor, key="imp") == ["import"] and _actions(editor, key="decl") == ["import"]
+    # with a node: only what wrote it there, a delete of its group included
+    g1 = "all.b1.prod.dc1.g1"
+    assert _actions(editor, node=f"{g1}.mkh", key="mk") == ["node.restore", "node.delete", "node.create"]
+    assert _actions(editor, node=f"{g1}.mkb", key="mk") == ["node.restore", "node.delete", "node.create"]
+    assert _actions(editor, node=f"{g1}.mkc", key="mk") == []
+    assert _actions(editor, node="all", key="imp") == ["import"] and _actions(editor, node=g1, key="imp") == []
+
+
+def test_0011_backfills_what_new_rows_record(deep, editor, session, engine):
+    _many_key_writes(editor, deep)
+    query = text("SELECT audit_id, key FROM audit_key ORDER BY audit_id, key")
+    recorded = [tuple(r) for r in session.execute(query)]
+    session.commit()
+    cfg = aisdb.alembic_config()
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "0010")
+        assert conn.execute(query).all() == []
+        command.upgrade(cfg, "head")
+        filled = [tuple(r) for r in conn.execute(query)]
+    # a declaration an import changed is only in the row itself, which SQL does not open
+    assert filled == [r for r in recorded if r[1] != "decl"]
+
+
+def test_hosts_without_the_variable(deep, viewer, session):
+    every = {n.path for n in load_snapshot(session).nodes.values() if n.kind is NodeKind.host}
+    have = viewer.get("/api/v1/vars/hosts", params={"key": "drv"}).json()
+    lack = viewer.get("/api/v1/vars/hosts", params={"key": "drv", "missing": True}).json()
+    assert {h["path"] for h in have["hosts"]} | {h["path"] for h in lack["hosts"]} == every
+    assert lack["total"] == lack["without_key"] == have["without_key"] == len(every) - have["total"] > 0
+    assert set(lack["hosts"][0]) == {"host", "path"} and lack["with_key"] == have["with_key"]
+    page = viewer.get("/api/v1/vars/hosts", params={"key": "drv", "missing": True, "limit": 1, "offset": 1}).json()
+    assert page["hosts"] == lack["hosts"][1:2]
+    assert viewer.get("/api/v1/vars/hosts", params={"key": "drv", "missing": True, "value": "x"}).status_code == 422
 
 
 def test_revert_rows_carry_the_key(deep, editor):
@@ -303,7 +361,7 @@ def test_revert_rows_carry_the_key(deep, editor):
     r = editor.post(f"/api/v1/revisions/{rev}/revert", json={}, if_match=rev)
     assert r.status_code in (200, 201), r.text
     rows = editor.get("/api/v1/audit", params={"key": "drv"}).json()
-    assert [(a["action"], a["after"]["value"]) for a in rows] == [("variable.set", "550.90"), ("variable.set", "555.00")]
+    assert [(a["action"], a["after"].get("value")) for a in rows if a["action"] != "import"] == [("variable.set", "550.90"), ("variable.set", "555.00")]
 
 
 def test_0007_backfills_the_key_of_existing_rows(tmp_path):
@@ -478,3 +536,13 @@ def test_values_in_use_are_contributions_by_type_and_only_live(deep, viewer, edi
     assert _in_use(viewer, "values", key="nope")["values"] == []
     assert anon.get("/api/v1/vars/values", params={"key": "drv"}).status_code == 401
     assert anon.get("/api/v1/vars/keys").status_code == 401
+
+
+def test_cli_vars_missing(tmp_path):
+    db = tmp_path / "ais.db"
+    from tests.conftest import SEED
+
+    _ais(db, "import", str(SEED))
+    out = _ais(db, "vars", "http_port", "--missing").splitlines()
+    assert out[0].startswith("http_port") and "do not have it" in out[0]
+    assert "db01\tall.commercial.prod.dc1.db.db01" in out and not any(line.startswith("web01") for line in out)

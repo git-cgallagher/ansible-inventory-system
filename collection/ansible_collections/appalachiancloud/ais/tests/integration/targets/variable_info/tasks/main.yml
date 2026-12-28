@@ -107,6 +107,36 @@
           - pinned.hosts | map(attribute='host') | list == ['it-vars01']
           - now.hosts == [] and now.nodes == []
 
+    - name: A key set to null, and one set nowhere
+      appalachiancloud.ais.variable:
+        path: all.it_vars.prod.dc1.gpu
+        key: it_vars_null
+        value: null
+    - name: Look for the null
+      appalachiancloud.ais.variable_info:
+        key: it_vars_null
+        is_null: true
+        missing: true
+      register: nulls
+    - name: Look for a value it does not have
+      appalachiancloud.ais.variable_info:
+        key: it_vars_null
+        value: 5
+      register: other
+    - name: Look for a key nobody sets
+      appalachiancloud.ais.variable_info:
+        key: it_vars_nowhere
+        subtree: all.it_vars
+        missing: true
+      register: nowhere
+    - ansible.builtin.assert:
+        that:
+          - nulls.defined and nulls.nodes_total == 1 and nulls.nodes[0].value is none
+          - nulls.missing | length == nulls.without_key and nulls.without_key > 0
+          - "'it-vars01' not in nulls.missing | map(attribute='host')"
+          - other.defined and other.nodes == []
+          - not nowhere.defined and 'it-vars01' in nowhere.missing | map(attribute='host')
+
     - name: Failure - unknown subtree
       appalachiancloud.ais.variable_info:
         key: it_vars_drv

@@ -159,9 +159,12 @@ export interface RevertResult {
 
 /** A revision where a host's resolved variables changed (`GET /hosts/{name}/snapshots`). */
 export interface SnapshotRow {
-  revision: number;
+  revision: number; // where the background pass stored it
+  changed_revision: number | null; // the write that made it; null when that cannot be told
+  changed_after: number | null;
   resolved_hash: string;
   created_at: string;
+  absent: { from: number; to: number | null }[]; // when the host did not exist, after this state
 }
 
 export interface DiffResult {

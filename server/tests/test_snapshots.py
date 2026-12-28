@@ -3,8 +3,10 @@ render; lookups exact for every revision (stored, passed, or computed on demand)
 
 from __future__ import annotations
 
+import random
 import time
 
+import pytest
 from sqlalchemy import func, select
 
 from ais import snapshots
@@ -197,3 +199,101 @@ def test_dedup_keeps_lookups_exact(engine, session, seeded):
     assert {r for _, r in _rows(session)} == {seeded.id, rev2.id}  # the rev3 copies are gone
     view = snapshots.get_snapshot(session, "web01", rev3.id)
     assert view.stored_revision is None and view.resolved["ntp_server"] == "ntp2.example.com"
+
+
+def _history(client, host: str) -> list[dict]:
+    return client.get(f"/api/v1/hosts/{host}/snapshots").json()
+
+
+def test_history_names_the_write_not_the_pass(editor, viewer, session, seeded):
+    """Issue #48: a change in a burst is stored at the burst's end but dated at its own revision."""
+    _pass(session)
+    rev1 = editor.put(f"/api/v1/nodes/{_web(editor)}/vars/http_port", json={"value": 9090}, if_match=current_rev(editor)).json()["revision"]
+    rev2 = editor.put("/api/v1/nodes/all.commercial.prod.dc1.db/vars/x", json={"value": 1}, if_match=rev1).json()["revision"]
+    _pass(session)
+    first, second = _history(viewer, "web01")
+    assert (first["revision"], first["changed_revision"], first["changed_after"]) == (seeded.id, seeded.id, None)
+    assert (second["revision"], second["changed_revision"], second["changed_after"]) == (rev2, rev1, seeded.id)
+    assert _history(viewer, "db01")[-1]["changed_revision"] == rev2
+
+
+def test_history_shows_when_a_host_did_not_exist(editor, viewer, session, seeded):
+    _pass(session)
+    web01 = "all.commercial.prod.dc1.web.web01"
+    gone = editor.delete(f"/api/v1/nodes/{web01}", if_match=current_rev(editor)).json()["revision"]
+    _pass(session)
+    assert _history(viewer, "web01")[-1]["absent"] == [{"from": gone, "to": None}]
+    back = editor.post("/api/v1/nodes/restore", json={"path": web01}, if_match=gone).json()["revision"]
+    _pass(session)
+    (row,) = _history(viewer, "web01")  # the same state: still one row, now with the gap
+    assert row["absent"] == [{"from": gone, "to": back}]
+    # a move is no absence
+    editor.post(f"/api/v1/nodes/{web01}/move", json={"parent_path": "all.commercial.prod.dc1.db"}, if_match=back)
+    _pass(session)
+    assert [r["absent"] for r in _history(viewer, "web01")] == [[{"from": gone, "to": back}], []]
+
+
+def test_history_does_not_guess_across_a_changed_declaration(editor, viewer, session, seeded):
+    _pass(session)
+    rev = editor.put(f"/api/v1/nodes/{_web(editor)}/vars/http_port", json={"value": 9090}, if_match=current_rev(editor)).json()["revision"]
+    last = editor.put("/api/v1/variables/zz", json={"merge_strategy": "merge"}, if_match=rev).json()["revision"]
+    _pass(session)
+    row = _history(viewer, "web01")[-1]
+    assert (row["revision"], row["changed_revision"], row["changed_after"]) == (last, None, seeded.id)
+
+
+def test_history_gives_up_instead_of_resolving_without_end(editor, viewer, session, seeded, monkeypatch):
+    _pass(session)
+    rev = current_rev(editor)
+    for port in (1, 2, 3):
+        rev = editor.put(f"/api/v1/nodes/{_web(editor)}/vars/http_port", json={"value": port}, if_match=rev).json()["revision"]
+    _pass(session)
+    assert _history(viewer, "web01")[-1]["changed_revision"] == rev
+    monkeypatch.setattr(snapshots, "MAX_RESOLVED", 0)
+    assert _history(viewer, "web01")[-1]["changed_revision"] is None
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_histories_date_every_change(editor, viewer, session, seeded, seed):
+    """Against the oracle: resolve the host at every revision and see where it last changed."""
+    rng = random.Random(seed)
+    base, web, prod = "all.commercial.prod.dc1", "web", "all.commercial.prod"
+    _pass(session)
+    rev = current_rev(editor)
+    rev = editor.put("/api/v1/profiles/tuned", json={"vars": {"http_port": 1}}, if_match=rev).json()["revision"]
+    revisions = [seeded.id, rev]
+    for _ in range(40):
+        group = f"{base}.{web}"
+        step = rng.randrange(7)
+        value = {"value": rng.randrange(3)}
+        if step == 0:
+            r = editor.put(f"/api/v1/nodes/{group}/vars/http_port", json=value, if_match=rev)
+        elif step == 1:
+            r = editor.put(f"/api/v1/nodes/{prod}/vars/http_port", json=value, if_match=rev)  # often hidden by the group's
+        elif step == 2:
+            r = editor.delete(f"/api/v1/nodes/{group}/vars/http_port", if_match=rev)
+        elif step == 3:
+            r = editor.put("/api/v1/profiles/tuned", json={"vars": {"http_port": rng.randrange(3)}}, if_match=rev)
+        elif step == 4:
+            r = getattr(editor, rng.choice(["put", "delete"]))(f"/api/v1/nodes/{group}/profiles/tuned", if_match=rev)
+        elif step == 5:
+            web = "www" if web == "web" else "web"
+            r = editor.post(f"/api/v1/nodes/{group}/move", json={"name": web}, if_match=rev)
+        else:
+            r = editor.delete(f"/api/v1/nodes/{group}.web01", if_match=rev)
+            if r.status_code == 404:  # gone since an earlier step: back again (from under the group's name then)
+                r = editor.post("/api/v1/nodes", json={"parent_path": group, "name": "web01", "kind": "host"}, if_match=rev)
+        if r.status_code in (200, 201) and r.json()["changed"]:
+            rev = r.json()["revision"]
+            revisions.append(rev)
+        if rng.random() < 0.3:
+            _pass(session)
+    _pass(session)
+    states = {r: snapshots._digest_at(session, "web01", r) for r in revisions}
+    rows = _history(viewer, "web01")
+    assert len(rows) > 1
+    for row in rows:
+        at = revisions.index(row["revision"])
+        while at > 0 and states[revisions[at - 1]] == row["resolved_hash"]:
+            at -= 1
+        assert row["changed_revision"] == revisions[at], (row, states)

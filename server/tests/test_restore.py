@@ -127,7 +127,7 @@ def test_restore_brings_back_a_deep_subtree_with_its_history(editor, session, bu
     session.commit()
     before_plugin, before_hosts = _plugin_view(session), _resolved(session)
     pod_history, east_history = _history(editor, POD), _history(editor, EAST)
-    owner_history = _history(editor, POD, key="owner")
+    owner_history = _history(editor, POD, key="owner", action="variable.")
     assert [a for a, _ in owner_history] == ["variable.set", "variable.set"]
     stored = {h: len(snapshots.list_snapshots(session, h)) for h in before_hosts}
 
@@ -163,7 +163,7 @@ def test_restore_brings_back_a_deep_subtree_with_its_history(editor, session, bu
 
     # history continues: everything from before, plus the delete and the restore at the root
     assert _history(editor, POD)[-len(pod_history):] == pod_history
-    assert _history(editor, POD, key="owner") == owner_history
+    assert _history(editor, POD, key="owner", action="variable.") == owner_history
     root_history = _history(editor, EAST)
     assert root_history[:2] == [("node.restore", str(body["node"]["id"])), ("node.delete", str(east))]
     assert root_history[2:] == east_history
@@ -183,11 +183,11 @@ def test_restore_brings_back_a_deep_subtree_with_its_history(editor, session, bu
     # the first life's history is still there
     rev = editor.post(f"/api/v1/nodes/{_id(editor, POD)}/move", json={"name": "pod-y"}, if_match=S).json()["revision"]
     moved = POD.replace("pod-x", "pod-y")
-    assert _history(editor, moved, key="owner") == owner_history
+    assert _history(editor, moved, key="owner", action="variable.") == owner_history
     rev = editor.delete(f"/api/v1/nodes/{_id(editor, EAST)}", params={"expect_count": 8}, if_match=rev).json()["revision"]
     r = editor.post("/api/v1/nodes/restore", json={"path": EAST, "revision": R}, if_match=rev)
     assert r.status_code == 201
-    assert _history(editor, POD, key="owner") == owner_history  # the R version has pod-x again
+    assert _history(editor, POD, key="owner", action="variable.") == owner_history  # the R version has pod-x again
     assert _resolved(session) == before_hosts
 
 

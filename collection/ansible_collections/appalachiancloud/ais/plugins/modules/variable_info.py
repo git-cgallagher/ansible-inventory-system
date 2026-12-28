@@ -25,8 +25,14 @@ options:
   value:
     description:
       - Only this value, compared as JSON with its type, so the string C("550.90") and the number C(550.90)
-        are different values. Omit it for every value.
+        are different values. Omit it for every value. A V(null) here is the same as omitting it, since
+        Ansible cannot tell them apart; use O(is_null) to look for a stored null.
     type: raw
+  is_null:
+    description: Only the value null, which O(value) cannot ask for. Not with O(value).
+    type: bool
+    default: false
+    version_added: "0.5.0"
   subtree:
     description:
       - Only this node and what is below it, for example C(all.commercial.prod). Ancestors of it that set
@@ -39,6 +45,12 @@ options:
     description: Also list the hosts with their resolved value (RV(hosts)).
     type: bool
     default: false
+  missing:
+    description:
+      - Also list the hosts that do not have the key (RV(missing)). Not limited by O(value).
+    type: bool
+    default: false
+    version_added: "0.5.0"
   limit:
     description:
       - At most this many nodes, and at most this many hosts, are returned (paged by path). The counts
@@ -81,6 +93,10 @@ declared:
   description: Whether the key has a definition (C(/variables)).
   returned: always
   type: bool
+defined:
+  description: Whether any node in scope sets the key, to whatever value (null too), itself or through a profile.
+  returned: always
+  type: bool
 nodes:
   description:
     - The nodes that set the key themselves, by path. Each has C(id), C(path), C(kind), C(value) (its own
@@ -111,8 +127,13 @@ with_key:
   type: int
 without_key:
   description: Hosts in scope that do not have the key.
-  returned: when O(hosts=true)
+  returned: when O(hosts=true) or O(missing=true)
   type: int
+missing:
+  description: Hosts in scope that do not have the key, by path. Each has C(host) and C(path).
+  returned: when O(missing=true)
+  type: list
+  elements: dict
 value_counts:
   description:
     - The distribution of resolved values among the hosts that have the key, most common first
@@ -158,7 +179,9 @@ def main():
         value=dict(type="raw"),
         subtree=dict(type="str"),
         revision=dict(type="int"),
+        is_null=dict(type="bool", default=False),
         hosts=dict(type="bool", default=False),
+        missing=dict(type="bool", default=False),
         limit=dict(type="int", default=1000),
     )
     module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
@@ -167,19 +190,27 @@ def main():
         module.fail_json(msg="limit must be at least 1")
     client = Client(module)
     params = {"key": p["key"]}
-    if p["value"] is not None:
-        params["value"] = json.dumps(p["value"])
+    if p["is_null"] and p["value"] is not None:
+        module.fail_json(msg="is_null and value are mutually exclusive")
     if p["subtree"]:
         params["subtree"] = p["subtree"]
     if p["revision"] is not None:
         params["revision"] = p["revision"]
 
+    every = dict(params)
+    if p["is_null"] or p["value"] is not None:
+        params["value"] = json.dumps(p["value"])
+
     doc, nodes = fetch(client, "/vars", params, "nodes", p["limit"])
+    anywhere = doc
+    if "value" in params:
+        anywhere = fetch(client, "/vars", dict(every, revision=doc["revision"]), "nodes", 1)[0]
     result = dict(
         changed=False,
         revision=doc["revision"],
         strategy=doc["strategy"],
         declared=doc["declared"],
+        defined=anywhere["total"] > 0,
         nodes=nodes,
         nodes_total=doc["total"],
         truncated=len(nodes) < doc["total"],
@@ -195,6 +226,9 @@ def main():
             value_counts=hdoc["values"],
             truncated=result["truncated"] or len(hosts) < hdoc["total"],
         )
+    if p["missing"]:
+        mdoc, missing = fetch(client, "/vars/hosts", dict(every, missing="true", revision=doc["revision"]), "hosts", p["limit"])
+        result.update(missing=missing, without_key=mdoc["without_key"], truncated=result["truncated"] or len(missing) < mdoc["total"])
     module.exit_json(**result)
 
 

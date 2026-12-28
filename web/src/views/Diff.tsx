@@ -7,15 +7,16 @@ import { href } from "../router";
 import type { DiffResult, RevisionRow, SnapshotRow } from "../types";
 
 /** Resolved variables of one host between two revisions (`GET /diff`). Every revision is
- * offered and answered exactly. ● marks the revisions where this host's resolved variables
- * changed: the background pass stores a snapshot only there (`GET /hosts/{name}/snapshots`). */
+ * offered and answered exactly. ● marks the revisions that changed this host's resolved variables
+ * (`changed_revision` of `GET /hosts/{name}/snapshots`), ○ the one a change was stored at when the
+ * server cannot tell which write made it. */
 export function DiffView({ params }: { params: URLSearchParams }) {
   // `text` is the box (a typeahead over the bounded node lookup); `host` the host the page
   // shows, set by a pick, a deep link or Compare, so typing fetches no snapshots per keystroke.
   const [text, setText] = useState(params.get("host") ?? "");
   const [host, setHost] = useState(params.get("host") ?? "");
   const [revs, setRevs] = useState<RevisionRow[]>([]);
-  const [snaps, setSnaps] = useState<Set<number>>(new Set());
+  const [snaps, setSnaps] = useState<SnapshotRow[]>([]);
   const [from, setFrom] = useState(params.get("from") ?? "");
   const [to, setTo] = useState(params.get("to") ?? "");
   const [result, setResult] = useState<DiffResult | null>(null);
@@ -32,11 +33,11 @@ export function DiffView({ params }: { params: URLSearchParams }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    setSnaps(new Set());
+    setSnaps([]);
     if (!host) return;
     api<SnapshotRow[]>(`/api/v1/hosts/${encodeURIComponent(host)}/snapshots`)
-      .then((rows) => setSnaps(new Set(rows.map((r) => r.revision))))
-      .catch(() => setSnaps(new Set()));
+      .then(setSnaps)
+      .catch(() => setSnaps([]));
   }, [host, result]);
 
   const compare = async (e?: FormEvent) => {
@@ -61,9 +62,13 @@ export function DiffView({ params }: { params: URLSearchParams }) {
     if (params.get("host") && params.get("from") && params.get("to")) compare();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const changedAt = new Set(snaps.map((s) => s.changed_revision));
+  const storedAt = new Set(snaps.filter((s) => s.changed_revision === null).map((s) => s.revision));
+  const absent = snaps.flatMap((s) => s.absent);
+
   const revOption = (r: RevisionRow) => (
     <option key={r.id} value={r.id}>
-      {snaps.has(r.id) ? "● " : ""}
+      {changedAt.has(r.id) ? "● " : storedAt.has(r.id) ? "○ " : ""}
       {r.id} · {when(r.ts)} · {r.actor}
       {r.message ? ` · ${r.message}` : ""}
     </option>
@@ -72,7 +77,14 @@ export function DiffView({ params }: { params: URLSearchParams }) {
   return (
     <div className="page">
       <h1>Diff</h1>
-      <p className="muted">How one host's resolved variables changed between two revisions. ● = this host's variables changed in that revision.</p>
+      <p className="muted">How one host's resolved variables changed between two revisions. ● = this host's variables changed in that revision{storedAt.size > 0 && ", ○ = in that revision or shortly before it"}.
+        {absent.length > 0 && (
+          <span data-testid="absent">
+            {" "}
+            {host} did not exist {absent.map((a) => (a.to === null ? `from revision ${a.from} on` : `from revision ${a.from} until ${a.to}`)).join(", ")}.
+          </span>
+        )}
+      </p>
       <form className="inline wrap" onSubmit={compare}>
         <label>
           Host
