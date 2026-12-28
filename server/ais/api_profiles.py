@@ -28,7 +28,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ais import apimodels as m
@@ -38,7 +37,7 @@ from ais.api_write import DRY_RUN, NodeRef, _audit, answer, begin, get_live_node
 from ais.auth import Principal, require
 from ais.db import DbSession
 from ais.locking import IfMatch
-from ais.models import Node, NodeKind, Profile, ProfileAttachment, ProfileVariable, Revision, Role
+from ais.models import NodeKind, Revision, Role
 from ais.openapi import op
 from ais.profiles import ProfileError
 from ais.resolver import current_revision
@@ -71,21 +70,7 @@ def _get(session: Session, name: str, rev: int | None = None) -> dict[str, Any]:
 @router.get("/profiles", **op("list_profiles", "List profiles", "Profiles", list[m.ProfileSummary]))
 def list_profiles(principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     """Every live profile: name, description, its keys and how many nodes it is attached to."""
-    keys: dict[str, list[str]] = {}
-    for name, key in session.execute(select(ProfileVariable.profile, ProfileVariable.key).where(ProfileVariable.deleted_rev.is_(None)).order_by(ProfileVariable.key)):
-        keys.setdefault(name, []).append(key)
-    counts = dict(
-        session.execute(
-            select(ProfileAttachment.profile, func.count())
-            .join(Node, Node.id == ProfileAttachment.node_id)
-            .where(ProfileAttachment.deleted_rev.is_(None), Node.deleted_rev.is_(None))
-            .group_by(ProfileAttachment.profile)
-        ).all()
-    )
-    return [
-        {"name": p.name, "description": p.description, "keys": keys.get(p.name, []), "attached": counts.get(p.name, 0)}
-        for p in session.scalars(select(Profile).where(Profile.deleted_rev.is_(None)).order_by(Profile.name))
-    ]
+    return profiles.summaries(session)
 
 
 @router.get("/profiles/{name}", **op("get_profile", "Get a profile and where it is attached", "Profiles", m.ProfileOut))
@@ -287,14 +272,7 @@ def attach_profile(
     at ``position``; an attached profile without ``position`` is a no-op."""
     _name(name)
 
-    def compute(current: list[str]) -> list[str]:
-        if name in current and req.position is None:
-            return current
-        rest = [n for n in current if n != name]
-        at = len(rest) if req.position is None else min(req.position, len(rest))
-        return rest[:at] + [name] + rest[at:]
-
-    return _write_list(session, response, principal, if_match, dry_run, ref, None, compute, req.message or f"attach profile {name} to node {ref}")
+    return _write_list(session, response, principal, if_match, dry_run, ref, None, lambda cur: profiles.with_attached(cur, name, req.position), req.message or f"attach profile {name} to node {ref}")
 
 
 @router.delete("/nodes/{ref}/profiles/{name}", **op("detach_profile", "Detach a profile from a group", "Profiles", m.NodeProfilesWritten))

@@ -168,7 +168,7 @@ def _random_op(rng, client, new):
         path = f"{parent}.{rng.choice(gone) if host and gone else f'n{new[0]}'}"  # a deleted host's name, in a new place
         if not host:
             new[1].append(path)
-        return {"op": kind, "path": path, "kind": "host" if host else "group", "vars": {"http_port": rng.randrange(9)}, "meta": {"n": new[0]}}
+        return {"op": kind, "path": path, "kind": "host" if host else "group", "vars": {"http_port": rng.randrange(9)}, "meta": {"n": new[0]}, "profiles": [] if host else rng.choice([[], ["web-role"]])}
     if kind == "update_node":
         return {"op": kind, "path": pick["path"], "meta": {"m": rng.randrange(5)}}
     if kind == "delete_node":

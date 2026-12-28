@@ -14,32 +14,27 @@ changes to the resolver, the exporter, snapshots or the plugin.
    after upgrading to this design, stores every host once (14.3 s, ~80 MB). If the pass ever
    needs to be cheaper, resolve only the hosts under the nodes a revision touched instead of
    all of them.
-2. **Every write re-runs the exporter over the whole tree** (`check_export`, the guard
-   against group-name and tag collisions): 3.3 s per write at 100k hosts, most of it loading
-   the tree. That is fine for UI edits and modules, slow for a loop of thousands of module
-   writes (use `POST /batch` or `import` for bulk changes, which check once).
+2. **Every write checks the names of the whole tree** (`check_export`, the guard against
+   group-name, host-name and tag collisions). Until 2026-12-28 it built the whole export for that,
+   3.3 s per write in the tables below. Now it reads only the groups' names and lets the
+   database find a host name that occurs twice, see [Writes](#writes-previews-and-lists-2026-12-28-issue-43).
+   For bulk changes `POST /batch` or `import` is still better: one check, one revision.
 3. **Loading the tree is 2.4 s** of the 3.6 s repeat export: 110k `Node` and 240k
    `NodeVariable` ORM objects. Reading plain rows instead of ORM objects is the next step if
    it matters.
 4. **`GET /api/v1/nodes` without `q`, `kind`, `limit` or `subtree` returns every node**
-   (109,917 nodes, 20.6 MB, 2.8 s). The UI no longer calls it: its pickers use the bounded
-   lookup (4–10 ms, see [Node lookup](#node-lookup-2026-11-05-issue-27)). Nor does the `host`
-   module any more (issue 43): a task whose host is not at its `parent_path` (a new host, or
-   `absent` without a parent) looks the name up with `?q=<name>&kind=host`, the row
-   "host `h012345`" below (0.007 s for a hit, at most 0.073 s for a miss), plus a
-   `GET /nodes/{id}` of the one host it found, instead of 20.6 MB and 2.8 s.
+   (109,917 nodes, 20.6 MB). It no longer reads their variables (issue 43). Neither the UI nor a
+   module calls it: the UI's pickers and the `host` module use the bounded lookup (4–10 ms, see
+   [Node lookup](#node-lookup-2026-11-05-issue-27)).
 5. `ansible-inventory --list` is ~23 s, but that is ansible-core computing every host's
    variables (vars plugins glob `host_vars/` 400k times, then a 17 s JSON dump). A playbook
    never does that. The plugin's own cost is the `--graph` line: 4.5 s with a warm ETag store.
 6. **Every host's value of one variable over the whole tree** (`GET /api/v1/vars/hosts`
    without `subtree`) is 1.3–2.2 s: it loads every node in scope, like the export. With a
    datacenter as `subtree` it is 0.03 s. See [Variable search](#variable-search-2026-11-05-issue-23).
-7. **A write's dry run costs what the write costs, plus its impact.** The impact itself is
-   bounded (0.06 s at a datacenter, 0.4–1.1 s at `all`), but the dry run also runs the
-   write and its export check (3.1–3.3 s at 100k hosts). The rename
-   below spends 5.6 s, of which 0.4 s is the impact; about 2 s of it was a read of every live
-   node to find the subtree, which moves and deletes no longer do (2026-12-28). See
-   [Write previews](#write-previews-2026-11-05-issue-25).
+7. **A write's dry run costs what the write costs, plus its impact**, and holds the write lock
+   for that long, so other writers wait. At the root the impact is now nearly all of it. Moving
+   or renaming a large branch is the slowest: it writes every node of the branch again.
 
 ## Results, 100k hosts on PostgreSQL 16 (compose)
 
@@ -203,8 +198,7 @@ reverted paths in full, and every host in the tree when a definition was involve
   are built into the answer (`heapq.nsmallest`).
 
 What is left at the root is reading 110k light rows twice and folding the setters of a fold
-key (18,400 distinct `packages` setters here, most of the 1.08 s). That is about a third of
-the export check the write itself runs, so it was not worth more.
+key (18,400 distinct `packages` setters here, most of the 1.08 s).
 
 ### Map (2026-12-27)
 
@@ -221,7 +215,31 @@ for one variable (`app_port`): 3.1 s; for a datacenter (1,680 hosts), every vari
 plan for `app_port` up to `all`: 3.8 s; up to a datacenter: 0.05 s. So `subtree` or a lower target
 is the lever, and the offer after a save looks only two levels up.
 
+### Writes, previews and lists (2026-12-28, issue 43)
+
+The 100k-host tree with `--profiles`, plus one flat group of 50,000 hosts, on PostgreSQL 16.
+In-process on a machine about three times slower than the one of the tables above, so compare the
+two columns, not these with those. Medians of 3.
+
+| Operation | Before | After |
+|---|---:|---:|
+| variable write at a datacenter | 8.95 | 0.25 |
+| dry run: a new value at a datacenter | 11.33 | 0.46 |
+| dry run: a new key at `all` (150,000 hosts affected) | 12.61 | 2.57 |
+| dry run: `packages` at `all` (a fold key) | 14.18 | 4.41 |
+| dry run: rename a business (one run) | 57.0 | 40.2 |
+| `GET /nodes`, all 159,918 nodes | 7.79 | 2.40 |
+| `GET /nodes?subtree=all.b0.prod.dc0` | 0.12 | 0.03 |
+| the flat group's children (`/children`, 8.5 MB) | 1.08 | 1.24 |
+| a page of 200 of them (`/children?limit=200`), what the web UI asks for | | 0.03 |
+
+The dry run still holds the write lock while it runs. Measuring outside the lock would mean leaving
+the write's rows uncommitted while others write, and those would then wait on the rows instead.
+
 ### Batch (2026-12-28)
+
+Measured before the names check above. Every line includes one whole export, about 6 s here, that a
+batch no longer builds; not measured again since.
 
 100,000 hosts on PostgreSQL 16, in-process, on a slower machine than the tables above (one variable
 `PUT` takes 6.6 s here):

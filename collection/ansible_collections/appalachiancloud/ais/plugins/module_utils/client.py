@@ -280,12 +280,13 @@ def var_changes(current, wanted, purge):
     return to_set, to_unset
 
 
-def ensure_node(client, module, path, kind=None, inventory_name=None, meta=None, variables=None, purge_vars=False):
+def ensure_node(client, module, path, kind=None, inventory_name=None, meta=None, variables=None, purge_vars=False, profiles=None):
     """Create or converge the node at ``path``. Returns ``(changed, node, diff)``.
 
     Honors check mode: computes what would change from what it read (the verdict), and asks
     the server for a dry run of each write it would make (``Client.preview``), so the
     server's checks apply and ``client.impacts`` holds what each would do to the hosts.
+    ``profiles`` is the node's complete ordered list, or None to leave it alone.
     """
     variables = variables or {}
     node = client.node(path)
@@ -302,6 +303,10 @@ def ensure_node(client, module, path, kind=None, inventory_name=None, meta=None,
             body["kind"] = kind
         if inventory_name:
             body["inventory_name"] = inventory_name
+        if profiles is not None:
+            after["profiles"] = profiles
+        if profiles:  # left out otherwise: a server before 0.5.0 does not know the field
+            body["profiles"] = profiles
         if module.check_mode:
             client.preview("POST", "/nodes", body)
             return True, after, with_impact(diff, merge_impacts(client.impacts))
@@ -329,7 +334,11 @@ def ensure_node(client, module, path, kind=None, inventory_name=None, meta=None,
         "meta": patch.get("meta", before["meta"]),
         "vars": after_vars,
     }
-    changed = bool(patch or to_set or to_unset)
+    relist = profiles is not None and profiles != (node.get("profiles") or [])
+    if profiles is not None:
+        before["profiles"] = node.get("profiles") or []
+        after["profiles"] = profiles
+    changed = bool(patch or to_set or to_unset or relist)
     diff = {"before": before, "after": after}
     if changed and module.check_mode:
         if patch:
@@ -338,6 +347,8 @@ def ensure_node(client, module, path, kind=None, inventory_name=None, meta=None,
             client.preview("PUT", "/nodes/%d/vars/%s" % (node["id"], key), {"value": value})
         for key in to_unset:
             client.preview("DELETE", "/nodes/%d/vars/%s" % (node["id"], key))
+        if relist:
+            client.preview("PUT", "/nodes/%d/profiles" % node["id"], {"profiles": profiles})
         diff = with_impact(diff, merge_impacts(client.impacts))
     if not changed or module.check_mode:
         return changed, dict(node, **after), diff
@@ -347,6 +358,8 @@ def ensure_node(client, module, path, kind=None, inventory_name=None, meta=None,
         client.write("PUT", "/nodes/%d/vars/%s" % (node["id"], key), {"value": value})
     for key in to_unset:
         client.write("DELETE", "/nodes/%d/vars/%s" % (node["id"], key))
+    if relist:
+        client.write("PUT", "/nodes/%d/profiles" % node["id"], {"profiles": profiles})
     return True, client.node(path), diff
 
 

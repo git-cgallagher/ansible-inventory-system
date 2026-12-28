@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from sqlalchemy import select
+
+from ais.models import Node, NodeKind
 from tests.conftest import current_rev
 
 
@@ -60,3 +63,20 @@ def test_limit_is_bounded_and_a_token_is_needed(anon, viewer, seeded):
     assert viewer.get("/api/v1/nodes/all/map", params={"limit": 201}).status_code == 422
     assert viewer.get("/api/v1/nodes/all/map", params={"limit": 0}).status_code == 422
     assert anon.get("/api/v1/nodes/all/map").status_code == 401
+
+
+def test_children_a_page_at_a_time(viewer, session, seeded):
+    """Issue 43: ``limit`` pages the children, groups first; without it, all of them by name."""
+    parent = session.scalar(select(Node).where(Node.path == "all.commercial.prod.dc1"))
+    for name in ("a-host", "z-host"):
+        session.add(Node(parent_id=parent.id, kind=NodeKind.host, name=name, path=f"{parent.path}.{name}", depth=4, created_rev=1))
+    session.commit()
+    url = f"/api/v1/nodes/{parent.path}/children"
+    everything = [n["name"] for n in viewer.get(url).json()]
+    assert everything == sorted(everything) and everything[0] == "a-host"
+    paged: list[str] = []
+    while page := viewer.get(url, params={"limit": 2, "offset": len(paged)}).json():
+        assert len(page) <= 2
+        paged += [n["name"] for n in page]
+    assert sorted(paged) == everything and paged[-2:] == ["a-host", "z-host"]
+    assert viewer.get(url, params={"offset": 1}).status_code == 422

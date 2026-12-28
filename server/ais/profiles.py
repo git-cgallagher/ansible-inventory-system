@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ais import schema
@@ -77,6 +77,25 @@ def doc(session: Session, name: str, rev: int | None = None) -> dict[str, Any] |
     if row is None:
         return None
     return {"name": name, "description": row.description, "vars": _vars(session, name, rev)}
+
+
+def summaries(session: Session) -> list[dict[str, Any]]:
+    """Every live profile: name, description, its keys and how many nodes it is attached to."""
+    keys: dict[str, list[str]] = {}
+    for name, key in session.execute(select(ProfileVariable.profile, ProfileVariable.key).where(ProfileVariable.deleted_rev.is_(None)).order_by(ProfileVariable.key)):
+        keys.setdefault(name, []).append(key)
+    counts = dict(
+        session.execute(
+            select(ProfileAttachment.profile, func.count())
+            .join(Node, Node.id == ProfileAttachment.node_id)
+            .where(ProfileAttachment.deleted_rev.is_(None), Node.deleted_rev.is_(None))
+            .group_by(ProfileAttachment.profile)
+        ).all()
+    )
+    return [
+        {"name": p.name, "description": p.description, "keys": keys.get(p.name, []), "attached": counts.get(p.name, 0)}
+        for p in session.scalars(select(Profile).where(Profile.deleted_rev.is_(None)).order_by(Profile.name))
+    ]
 
 
 def attachments(session: Session, name: str, rev: int | None = None) -> list[dict[str, Any]]:
@@ -209,6 +228,15 @@ def set_node_profiles(session: Session, rev: Revision, node: Node, names: list[s
             session.add(ProfileAttachment(node_id=node.id, profile=name, position=position, created_rev=rev.id))
     session.flush()
     return before, list(names)
+
+
+def with_attached(current: list[str], name: str, position: int | None) -> list[str]:
+    """The list with ``name`` attached: at ``position``, else where it is, else last."""
+    if name in current and position is None:
+        return current
+    rest = [n for n in current if n != name]
+    at = len(rest) if position is None else min(position, len(rest))
+    return rest[:at] + [name] + rest[at:]
 
 
 def attach_action(before: list[str], after: list[str]) -> str:

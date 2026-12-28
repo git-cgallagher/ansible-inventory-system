@@ -630,11 +630,26 @@ detaches (`detach: [paths]`), and deletes (`state: absent`, with `detach_all: tr
 still attached; without it the server refuses and lists the nodes). `profile_info` reads one
 profile (also `revision: N`, as it was then) or lists them.
 
+To say it from the group's side, the `node` module takes the group's exact list, in order (a
+profile that is not in it is detached, `[]` detaches all, and leaving `profiles` out changes none):
+
+```yaml
+- appalachiancloud.ais.node:
+    path: all.commercial.prod.use1.gpu.a100
+    profiles: [gpu-base, gpu-a100]        # gpu-a100 wins; the node's own variables beat both
+```
+
+Pick one side per group: a `node` task with a list and a `profile` task with `attach` for the same
+group would undo each other. From the server's shell, `ais profiles list`, `ais profiles show
+gpu-a100`, and `ais profiles attach gpu-a100 <path>` or `detach` (with `--dry-run`).
+
 The API: `GET /api/v1/profiles[/{name}?revision=]`, `PUT /api/v1/profiles/{name}`
 (`description` and the complete `vars`; kept when omitted), `PUT`/`DELETE
 /api/v1/profiles/{name}/vars/{key}`, `DELETE /api/v1/profiles/{name}?detach=true`, and per
 node `PUT /api/v1/nodes/{id}/profiles` (the whole ordered list), `PUT`/`DELETE
-/api/v1/nodes/{id}/profiles/{name}` (attach, optionally at `position`; detach). Every one takes
+/api/v1/nodes/{id}/profiles/{name}` (attach, optionally at `position`; detach). `POST
+/api/v1/nodes` and a batch's `create_node` take `profiles` too, so a group is created with them in
+one revision. Every one takes
 `If-Match`, `dry_run=true` (with `impact`) and `X-AIS-Change`, and leaves one audit row
 (`profile.create`, `profile.update`, `profile.delete`, `profile.attach`, `profile.detach`,
 `node.profiles`), which `POST /api/v1/revisions/{id}/revert` undoes exactly. In the UI, the

@@ -70,6 +70,7 @@ class CreateNode(_Op):
     inventory_name: str | None = None
     meta: dict[str, Any] = Field(default_factory=dict)
     vars: dict[str, Any] = Field(default_factory=dict)
+    profiles: list[str] = Field(default_factory=list, description="Profiles to attach, in application order; not for a host")
 
 
 class UpdateNode(_Op):
@@ -170,14 +171,14 @@ class _Run:
         parent_path, _, name = o.path.rpartition(PATH_SEP)
         if not parent_path:
             raise HTTPException(422, f"{o.path!r} has no parent: a path starts with all, such as all.commercial")
-        node = make_node(self.session, self.rev, self._node(parent_path), name, o.kind, inventory_name=o.inventory_name, meta=o.meta, values=o.vars)
+        node = make_node(self.session, self.rev, self._node(parent_path), name, o.kind, inventory_name=o.inventory_name, meta=o.meta, values=o.vars, attach=o.profiles)
         if node.kind is NodeKind.host:
             # check_export would only see this at the end. Refused here so that a host changes
             # place by delete, then create: a revert goes backwards and must never meet both.
             other = self.session.scalar(select(Node.path).where(Node.kind == NodeKind.host, Node.name == name, Node.deleted_rev.is_(None), Node.id != node.id))
             if other is not None:
                 raise HTTPException(409, f"host {name} exists at {other}: host names are unique. To move it, delete that one earlier in the batch")
-        self._record("node.create", "node", node.id, None, node_out(node, o.vars))
+        self._record("node.create", "node", node.id, None, {**node_out(node, o.vars), "profiles": o.profiles})
         return {"changed": True, "id": node.id}
 
     def update_node(self, o: UpdateNode) -> dict[str, Any]:
