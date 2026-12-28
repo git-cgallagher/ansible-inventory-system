@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.4.1",
   "description": "Web UI for the Ansible Inventory System (served by the FastAPI app)",
-  "author": "Appalachian Cloud Engineering",
+  "author": "Appalachian Cloud Engineering (https://appalachiancloud.co)",
   "license": "MIT",
   "type": "module",
   "scripts": {
