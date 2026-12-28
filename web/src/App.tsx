@@ -145,6 +145,8 @@ export default function App() {
               {v.label}
             </a>
           ))}
+          {/* The same tab on purpose: the page takes over this tab's session. */}
+          <a href="/docs">API</a>
         </nav>
         <span className="who">
           {session.email} <span className="muted">({session.role})</span>

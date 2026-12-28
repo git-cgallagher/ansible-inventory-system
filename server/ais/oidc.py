@@ -26,11 +26,13 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ais import apimodels as m
 from ais import auth
 from ais.db import DbSession
 from ais.models import Role, User
+from ais.openapi import op
 
-router = APIRouter(prefix="/api/v1/auth/oidc", tags=["auth"])
+router = APIRouter(prefix="/api/v1/auth/oidc")
 
 _REQUIRED = ("AIS_OIDC_ISSUER", "AIS_OIDC_CLIENT_ID", "AIS_OIDC_CLIENT_SECRET", "AIS_SECRET_KEY")
 
@@ -77,7 +79,7 @@ def ui_handoff(session_info: dict[str, Any]) -> HTMLResponse:
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
-@router.get("/login")
+@router.get("/login", **op("oidc_login", "Start single sign-on (redirects)", "Sign in", errors=(501,)))
 async def oidc_login(request: Request, ui: bool = False):
     _not_configured()
     request.session["ais_ui"] = ui
@@ -85,7 +87,7 @@ async def oidc_login(request: Request, ui: bool = False):
     return await _client().authorize_redirect(request, redirect_uri)
 
 
-@router.get("/callback", name="oidc_callback")
+@router.get("/callback", name="oidc_callback", **op("oidc_callback", "Finish single sign-on (called by the identity provider)", "Sign in", m.SessionOut, errors=(401, 403, 501)))
 async def oidc_callback(request: Request, session: Session = DbSession):
     _not_configured()
     token = await _client().authorize_access_token(request)

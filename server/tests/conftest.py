@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -10,6 +12,7 @@ import sys
 import threading
 import time
 
+import jsonschema
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
@@ -97,12 +100,64 @@ def viewer_token(session):
     return _mint(session, "viewer@example.com", Role.viewer)
 
 
+def _strict(schema):
+    """The schema with unknown fields refused: the published one allows them, so that a client
+    generated from it survives a new field, but a field nobody documented fails here."""
+    if isinstance(schema, list):
+        return [_strict(s) for s in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {k: ({n: _strict(p) for n, p in v.items()} if k in ("properties", "$defs", "schemas") else _strict(v)) for k, v in schema.items() if k not in ("examples", "example", "default")}
+    if "properties" in out:
+        out.setdefault("additionalProperties", False)
+    return out
+
+
+@functools.cache
+def _documented():
+    doc = app.openapi()
+    components = _strict(doc["components"]["schemas"])
+    routes = [
+        (method.upper(), re.compile(re.sub(r"\{[^}]+\}", "[^/]+", path) + "$"), path, operation["responses"])
+        for path, methods in doc["paths"].items()
+        for method, operation in methods.items()
+    ]
+    return components, sorted(routes, key=lambda r: r[2].count("{"))  # fixed paths before {ref}
+
+
+@functools.cache
+def _validator(method: str, path: str, status: str):
+    components, routes = _documented()
+    responses = next(r for m, _, p, r in routes if (m, p) == (method, path))
+    schema = _strict(responses[status]["content"]["application/json"]["schema"])
+    return jsonschema.Draft202012Validator({**schema, "components": {"schemas": components}})
+
+
+def check_documented(response) -> None:
+    """Every answer a test gets must be as ``/openapi.json`` says: the status and each field."""
+    path = response.request.url.path
+    route = next((r for r in _documented()[1] if r[0] == response.request.method and r[1].match(path)), None)
+    if route is None:
+        return  # the UI's files, or a path no route has
+    where = f"{route[0]} {route[2]} -> {response.status_code}"
+    status = str(response.status_code)
+    assert status in route[3], f"{where} is not in the API document (ais.openapi)"
+    if response.content and response.headers["content-type"].startswith("application/json"):
+        errors = [f"{e.json_path}: {e.message[:300]}" for e in _validator(route[0], route[2], status).iter_errors(response.json())]
+        assert not errors, f"{where} does not match its model (ais.apimodels): {errors[:5]}"
+
+
 class AuthClient(TestClient):
     """TestClient that sends a bearer token and can carry the If-Match header."""
 
     def __init__(self, app, token: str | None):
         super().__init__(app)
         self.token = token
+
+    def request(self, method, url, **kw):  # type: ignore[override]
+        response = super().request(method, url, **kw)
+        check_documented(response)
+        return response
 
     def _with_auth(self, kw: dict) -> dict:
         headers = dict(kw.pop("headers", None) or {})

@@ -475,16 +475,22 @@ ansible-galaxy collection install \
 
 ### The REST API
 
-Everything the UI and modules do is in the API, documented live at `/docs`. Reads need a
-viewer token; writes need an editor token and `If-Match`:
+Everything the UI and modules do is in the API. **Swagger** at `/docs` lists every call with its
+fields, answers and errors, and can run them: opened with "API" in the web UI it uses your
+session, otherwise press Authorize and paste a token. Execute there is real, so tick `dry_run`
+first. The page needs no internet access once the web UI is built. `/openapi.json` is the same as
+an OpenAPI 3.1 document, for client generators.
+
+Reads need a viewer token; writes need an editor token and `If-Match`:
 
 ```bash
 H="Authorization: Bearer $(cat ~/.config/ais/editor.token)"
 REV=$(curl -s -H "$H" 'http://127.0.0.1:8000/api/v1/revisions?limit=1' | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')
-NODE=$(curl -s -H "$H" http://127.0.0.1:8000/api/v1/nodes/all.commercial.prod | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 curl -s -H "$H" -H "If-Match: \"$REV\"" -H 'Content-Type: application/json' \
-  -X PUT "http://127.0.0.1:8000/api/v1/nodes/$NODE/vars/log_level" -d '{"value": "error"}'
+  -X PUT http://127.0.0.1:8000/api/v1/nodes/all.commercial.prod/vars/log_level -d '{"value": "error"}'
 ```
+
+A node in a URL is its path or its id. Prefer the path: a move or rename changes the id.
 
 A write answers with the new revision (also its `ETag`). Send that as the next `If-Match`.
 

@@ -21,14 +21,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from ais import apimodels as m
 from ais.api_write import DRY_RUN, _audit, answer, begin, check_export, unchanged
 from ais.auth import Principal, require
 from ais.db import DbSession
 from ais.importer import live_node_by_path, tag_conflict_error, tag_doc, tag_name_error
 from ais.locking import IfMatch
 from ais.models import Node, Role, Tag, TagMember
+from ais.openapi import op
 
-router = APIRouter(prefix="/api/v1", tags=["tags"])
+router = APIRouter(prefix="/api/v1")
 viewer = Depends(require(Role.viewer))
 editor = Depends(require(Role.editor))
 
@@ -51,12 +53,12 @@ def check_tag_name(name: str) -> None:
         raise HTTPException(422, error)
 
 
-@router.get("/tags")
+@router.get("/tags", **op("list_tags", "List tags", "Tags", list[m.TagOut]))
 def list_tags(principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     return [tag_out(session, t) for t in session.scalars(select(Tag).order_by(Tag.name))]
 
 
-@router.get("/tags/{name}")
+@router.get("/tags/{name}", **op("get_tag", "Get a tag", "Tags", m.TagOut))
 def get_tag(name: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     return tag_out(session, _get_tag(session, name))
 
@@ -64,14 +66,14 @@ def get_tag(name: str, principal: Principal = viewer, session: Session = DbSessi
 class TagPut(BaseModel):
     """Declarative: ``members`` (paths) is the complete member set when given."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"description": "First to get changes", "members": ["all.commercial.lab", "all.commercial.prod.dc1.web.web01"]}]})
 
     description: str | None = None
     members: list[str] | None = Field(default=None, description="Member node paths; omit to keep the current members")
     message: str | None = None
 
 
-@router.put("/tags/{name}")
+@router.put("/tags/{name}", **op("set_tag", "Create a tag or replace its members", "Tags", m.TagWritten))
 def put_tag(
     name: str,
     req: TagPut,
@@ -158,7 +160,7 @@ def remove_tag(session: Session, tag: Tag) -> dict[str, Any]:
     return before
 
 
-@router.delete("/tags/{name}")
+@router.delete("/tags/{name}", **op("delete_tag", "Delete a tag", "Tags", m.NameDeleted))
 def delete_tag(
     name: str,
     response: Response,

@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- **A complete Swagger page at `/docs`**, linked as "API" in the web UI. Every call has a summary, an
+  example body, the fields of its answers and the errors it can give, grouped by what it is about.
+  Opened from the web UI it uses your session. Its files come with the UI build, so it needs no
+  internet access (without a UI build it still loads them from a CDN).
+- **`/openapi.json` describes every answer and error**, so generated clients are typed. Before, no
+  answer had fields and 422 was the only error. The `X-AIS-Change` header is in it too.
+- **A node's path works in every URL that took only its id**: `PATCH` and `DELETE /nodes/{ref}`, and
+  its `/move`, `/children`, `/vars/{key}` and `/profiles`. Ids still work.
 - **Consolidation: move a repeated variable up the tree.** The new Consolidate page lists values
   that several groups or hosts repeat and that one group above could set once. For each it asks
   before it changes anything: which nodes lose their copy, which keep another value, and, for every
@@ -47,6 +55,9 @@
   Consolidate and themes), taken on the example tree.
 
 ### Changed
+- **Operation ids in `/openapi.json` are short** (`set_node_variable` instead of
+  `put_var_api_v1_nodes__node_id__vars__key__put`). Regenerate a client made from the old document.
+- A node reference in a URL that is neither an id nor a live path answers 404, not 422.
 - **Release automation: only a commit that passed CI on `main` is released.** `release.yml` now
   runs after `CI` succeeds on a push to `main` (a merge) instead of on the push itself, and on
   demand from `main`. Its new `gate` job (`.github/ci/ci-green.sh`, a read-only token, no secret)
@@ -60,6 +71,9 @@
 - **The server needs FastAPI 0.121 or newer** (was 0.115), for the first fix below.
 
 ### Fixed
+- **An id or revision too large for the database was a 500.** A node is now a 404, anything else a 422.
+- **`PATCH /nodes/{ref}` that changes nothing** made a revision and an audit row. It now answers
+  `changed: false`, like the other writes.
 - **A write was answered before it was committed.** The client had its 200 while the transaction
   was still open: its next write could be refused as stale, a crash in between lost a write
   already reported as done, and a failing commit still answered 200. Every request now commits
