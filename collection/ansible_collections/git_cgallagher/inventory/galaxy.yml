@@ -4,6 +4,7 @@ version: 0.4.1
 readme: README.md
 authors:
   - Chris Gallagher
+  - Appalachian Cloud Engineering
 description: Inventory plugin and modules for the Ansible Inventory System (database-backed strict-tree inventory).
 license:
   - MIT

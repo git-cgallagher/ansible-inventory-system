@@ -7,6 +7,8 @@ name = "ansible-inventory-system"
 version = "0.4.1"
 description = "Authoritative, database-backed Ansible inventory with a strict tree hierarchy"
 license = "MIT"
+authors = [{ name = "Chris Gallagher" }, { name = "Appalachian Cloud Engineering" }]
+maintainers = [{ name = "Chris Gallagher" }, { name = "Appalachian Cloud Engineering" }]
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.121",  # Depends(scope=): commit before the response is sent (ais.db.DbSession)

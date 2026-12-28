@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/git-cgallagher/ansible-inventory-system/actions/workflows/ci.yml/badge.svg)](https://github.com/git-cgallagher/ansible-inventory-system/actions/workflows/ci.yml)
 
+Created and maintained by **Chris Gallagher**, [**Appalachian Cloud Engineering (ACE)**](https://appalachiancloud.co).
+
 An authoritative, database-backed Ansible inventory with a **strict tree hierarchy**
 (`all → business → tier → datacenter → group → … → host`), a long precedence chain,
 per-variable merge strategies, revision history, and a render endpoint that shows what
