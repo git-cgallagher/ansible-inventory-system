@@ -17,7 +17,7 @@ changes to the resolver, the exporter, snapshots or the plugin.
 2. **Every write re-runs the exporter over the whole tree** (`check_export`, the guard
    against group-name and tag collisions): 3.3 s per write at 100k hosts, most of it loading
    the tree. That is fine for UI edits and modules, slow for a loop of thousands of module
-   writes (use `import` for bulk changes, which checks once).
+   writes (use `POST /batch` or `import` for bulk changes, which check once).
 3. **Loading the tree is 2.4 s** of the 3.6 s repeat export: 110k `Node` and 240k
    `NodeVariable` ORM objects. Reading plain rows instead of ORM objects is the next step if
    it matters.
@@ -36,9 +36,9 @@ changes to the resolver, the exporter, snapshots or the plugin.
    datacenter as `subtree` it is 0.03 s. See [Variable search](#variable-search-2026-11-05-issue-23).
 7. **A write's dry run costs what the write costs, plus its impact.** The impact itself is
    bounded (0.06 s at a datacenter, 0.4–1.1 s at `all`), but the dry run also runs the
-   write and its export check (3.1–3.3 s at 100k hosts). A move or a delete also pays
-   `api_write.live_subtree`, which reads every live node as ORM objects to find the subtree
-   (about 2 s here): the rename below spends 5.6 s, of which 0.4 s is the impact. See
+   write and its export check (3.1–3.3 s at 100k hosts). The rename
+   below spends 5.6 s, of which 0.4 s is the impact; about 2 s of it was a read of every live
+   node to find the subtree, which moves and deletes no longer do (2026-12-28). See
    [Write previews](#write-previews-2026-11-05-issue-25).
 
 ## Results, 100k hosts on PostgreSQL 16 (compose)
@@ -218,6 +218,20 @@ of 3. Suggestions for every variable of the whole tree: 9.4 s, mostly loading it
 for one variable (`app_port`): 3.1 s; for a datacenter (1,680 hosts), every variable: 0.15 s. The
 plan for `app_port` up to `all`: 3.8 s; up to a datacenter: 0.05 s. So `subtree` or a lower target
 is the lever, and the offer after a save looks only two levels up.
+
+### Batch (2026-12-28)
+
+100,000 hosts on PostgreSQL 16, in-process, on a slower machine than the tables above (one variable
+`PUT` takes 6.6 s here):
+
+| `POST /batch` | Seconds |
+|---|---:|
+| 100 variables on 100 hosts | 6.9 |
+| the same, `dry_run` | 7.6 |
+| 1 group and 999 hosts with a variable each | 11.6 |
+| delete 999 hosts | 11.8 |
+| 200 `tag_nodes`, one node each (put the nodes in one operation instead) | 24.7 |
+| revert of the 999 deletes (each host is its own restore) | 91.6 |
 
 ### Node lookup (2026-11-05, issue 27)
 

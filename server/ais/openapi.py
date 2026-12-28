@@ -32,7 +32,7 @@ TAGS = [
     ("Profiles", "Named bundles of variables, attached to groups."),
     ("Tags", "Named sets of groups and hosts, to target in a play. They carry no variables."),
     ("Render and export", "What Ansible sees: one host, or the whole inventory."),
-    ("Import and tidy up", "Bulk import, and moving repeated values up the tree."),
+    ("Bulk changes", "Many changes in one revision, tree import, and moving repeated values up the tree."),
     ("History", "Revisions, the audit log, host snapshots and undo."),
     ("System", "Health."),
 ]
@@ -50,6 +50,8 @@ nothing changes: read again and retry.
 
 **Preview.** Every inventory write takes `dry_run`: it runs all checks, answers `impact` (what would change on
 which hosts) and writes nothing. **Execute on this page is real**, so try `dry_run` first.
+
+**Many changes.** `POST /api/v1/batch` applies up to 1,000 at once, all or nothing, as one revision.
 
 **Undo.** Each write is one revision that can be reverted. Send `X-AIS-Change: SRE-1234` on several writes to
 revert them together.

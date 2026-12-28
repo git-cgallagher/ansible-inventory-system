@@ -183,6 +183,14 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   footprint (paths, path+key, definition and tag names; a create/move/delete/restore covers the
   whole subtree): a later revision outside the reverted set that overlaps refuses with 409 unless
   `force`, and `force` never skips an inverse that cannot apply.
+- **A batch is nothing but its operations** (`ais.api_batch`, `POST /batch`): each `_Run` method calls
+  the function its own route calls and records that route's audit row, so preview, revert, history
+  and conflicts need no batch code. What a write does once is done once, around them. Two rules keep
+  it revertible, since a revert runs backwards: it never deletes a node it created (no revision ever
+  held that node), and a host name is free before it is created again (delete, then create). One
+  revision may therefore hold a delete below a node it deletes later: `revert._restore` leaves those
+  out (`restore_subtree(without=)`) and their own rows bring them back. `tests/test_batch.py` runs
+  random batches: exact preview, revert, revert of the revert. A new operation goes in there too.
 - **Variable search answers what a playbook sees, at the exact revision** (`ais.varsearch`,
   `GET /vars`, `GET /vars/hosts`, `ais vars`, the `variable_info` module, the UI's Search page).
   A host's value is `resolver._emitted` of the deepest node on its chain that sets the key, over
@@ -466,6 +474,8 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   fold, `above_subtree`) and `host_values` (each host's resolved value, `from`/`sources`, counts
   and the `values` distribution), `parse_value`/`Wanted` (the `value=` rule), `canonical`.
   `GET /api/v1/vars` and `/vars/hosts` in `api.py`, `cli._vars` the CLI twin.
+- `server/ais/api_batch.py` — `POST /batch`: one request model per operation (`op` picks it), `_Run`
+  (a method per operation), `_refused` (which operation, its own error kept). Tests: `tests/test_batch.py`.
 - `server/ais/consolidate.py` — `suggestions(session, subtree=, key=, min_share=)` and
   `plan(session, key, target, wanted)` → `Plan` (`sources`, `keeps`, `gaps`, `suggest`, `body()`);
   `api_consolidate.py` — the three `/consolidations` routes and the write. Tests:
@@ -871,10 +881,12 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   ~375 kB bundle, no code splitting; tree children have no count, so every non-host node shows
   an expander until opened; no user management page (admins use `POST/PATCH /users` or the CLI);
   the node page does not list the tags a node belongs to (the Tags page does).
+- Reverting the revert of a change set is refused (404 "did not exist at revision") when that set
+  created a subtree and, in a later revision, deleted a node in it: `_restore` looks one revision back, where
+  that node never was. The first revert is fine.
 - Scale (`docs/scale.md`): every write re-runs the exporter over the whole tree (3.3 s at 100k);
-  so does its dry run. `api_write.live_subtree` (move, delete) reads every live node as ORM
-  objects to pick the subtree (~2 s at 100k), where `resolver._under` would read only the
-  subtree. `PUT`/`DELETE /variables/{name}` and `DELETE …/vars/{key}` run no `check_export`
+  so does its dry run. A revert restores one deleted subtree at a time (~0.09 s each at 100k), so
+  undoing a batch of 1,000 host deletes takes 92 s under the write lock. `PUT`/`DELETE /variables/{name}` and `DELETE …/vars/{key}` run no `check_export`
   (nothing they change can collide). Loading the
   tree as ORM objects is 2.4 s. `GET /nodes` without `q`/`limit`/`subtree` returns everything
   (neither the UI nor any module calls it; the `host` module's `find_host` uses the bounded

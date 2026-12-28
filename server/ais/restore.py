@@ -32,6 +32,7 @@ The caller holds the write lock (``check_precondition`` / ``lock_for_write``), r
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -99,6 +100,27 @@ def _nearest_missing_ancestor(session: Session, path: str) -> str:
     return PATH_SEP.join(parts[:-1])
 
 
+def _below_any(path: str, roots: Collection[str]) -> bool:
+    return any(path == r or path.startswith(r + PATH_SEP) for r in roots)
+
+
+def _prune(tree: dict[str, Any], path: str) -> None:
+    """Take the subtree at ``path`` out of an exported ``tree``, tag members included."""
+    *above, name = path.split(PATH_SEP)
+    doc: Any = tree
+    for i, part in enumerate(above):
+        doc = (doc if i == 0 else doc.get("children") or {}).get(part)
+        if doc is None:
+            return
+    for part in ("children", "hosts"):
+        (doc.get(part) or {}).pop(name, None)
+    tags = tree.get("tags") or {}
+    for tag, spec in list(tags.items()):
+        spec["members"] = [p for p in spec["members"] if not _below_any(p, (path,))]
+        if not spec["members"]:
+            del tags[tag]
+
+
 def restore_subtree(
     session: Session,
     path: str,
@@ -108,11 +130,13 @@ def restore_subtree(
     source: str,
     message: str | None = None,
     rev: Revision | None = None,
+    without: Collection[str] = (),
 ) -> RestoreResult:
     """Bring the subtree at ``path`` back as it was at ``revision`` (default: the last
     revision before its latest delete) under one new revision, or under ``rev`` (a revert
     undoing a delete shares its one revision). Raises ``RestoreError`` (with the HTTP
-    status) or ``ImportError_`` (422: a value its definition now rejects)."""
+    status) or ``ImportError_`` (422: a value its definition now rejects). ``without`` leaves the
+    subtrees at those paths (below ``path``) out: a revert brings them back on their own."""
     path = path.strip()
     if not path or path == ROOT:
         raise RestoreError(422, "the root cannot be restored: give the path of a deleted subtree, such as all.commercial.prod.dc1")
@@ -141,6 +165,8 @@ def restore_subtree(
     # The old rows, by path (one node per path at a revision).
     snap = load_snapshot(session, revision, path)
     old_nodes = sorted((n for n in snap.nodes.values() if n.path == path or n.path.startswith(path + PATH_SEP)), key=lambda n: (n.depth, n.path))
+    if without:
+        old_nodes = [n for n in old_nodes if not _below_any(n.path, without)]
     old_hosts = [n.name for n in old_nodes if n.kind is NodeKind.host]
     if old_hosts:
         taken = sorted(
@@ -159,6 +185,8 @@ def restore_subtree(
             )
 
     tree = export_tree(session, revision, path)
+    for left_out in without:
+        _prune(tree, left_out)
     gone = sorted(name for name in tree.get("profiles") or {} if live_profile(session, name) is None)
     if gone:
         raise RestoreError(

@@ -42,7 +42,7 @@ def _plan(session: Session, key: str, target: str, wanted: Wanted) -> consolidat
         raise HTTPException(422, str(exc)) from exc
 
 
-@router.get("/consolidations", **op("list_consolidations", "Find repeated values that one node could set once", "Import and tidy up", m.Suggestions))
+@router.get("/consolidations", **op("list_consolidations", "Find repeated values that one node could set once", "Bulk changes", m.Suggestions))
 def list_suggestions(
     key: str | None = Query(None, description="Only this variable"),
     subtree: str | None = Query(None, description="Only targets at or below this node"),
@@ -59,7 +59,7 @@ def list_suggestions(
         raise HTTPException(404, key_error_message(exc)) from exc
 
 
-@router.get("/consolidations/plan", **op("plan_consolidation", "What moving a value up would do", "Import and tidy up", m.ConsolidatePlan))
+@router.get("/consolidations/plan", **op("plan_consolidation", "What moving a value up would do", "Bulk changes", m.ConsolidatePlan))
 def show_plan(
     key: str = Query(min_length=1),
     target: str = Query(description="Path of the node to move the value up to"),
@@ -115,7 +115,7 @@ def _override_nodes(session: Session, plan: consolidate.Plan, overrides: list[Ov
     return out
 
 
-@router.post("/consolidations", **op("consolidate", "Move a repeated value up the tree", "Import and tidy up", m.Consolidated))
+@router.post("/consolidations", **op("consolidate", "Move a repeated value up the tree", "Bulk changes", m.Consolidated))
 def move_up(
     req: Consolidate,
     response: Response,

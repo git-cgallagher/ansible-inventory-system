@@ -284,6 +284,21 @@ class ImportResult(WrittenKeys):
     attachments: int
 
 
+class BatchResult(BaseModel):
+    op: str
+    path: str | None = Field(default=None, description="The node, for operations on one")
+    key: str | None = None
+    tag: str | None = None
+    changed: bool = Field(description="False when it was already so")
+    id: int | None = Field(default=None, description="The new node's id (`create_node`; null in a dry run)")
+    nodes: int | None = Field(default=None, description="How many nodes went (`delete_node`)")
+
+
+class BatchWritten(WrittenKeys):
+    results: list[BatchResult] = Field(description="One per operation, in the order sent")
+    operations_changed: int
+
+
 # ----------------------------------------------------------------- definitions
 
 

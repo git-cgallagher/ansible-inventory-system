@@ -501,6 +501,32 @@ substrings). `kind` repeats for several kinds; `subtree` and `revision` work as 
 list. Without `q`, `kind` or `limit`, `GET /api/v1/nodes` still returns every node, which at
 100,000 hosts is about 21 MB.
 
+**Many changes at once.** A script that syncs hosts or values from another system should send them
+in one `POST /api/v1/batch` instead of one call each:
+
+```bash
+curl -s -X POST -H "$H" -H "If-Match: $REV" -H 'Content-Type: application/json' \
+  http://127.0.0.1:8000/api/v1/batch -d '{"message": "sync from the CMDB", "dry_run": true, "operations": [
+    {"op": "create_node", "path": "all.commercial.prod.dc1.web.web07", "kind": "host",
+     "vars": {"ansible_host": "10.1.2.17"}},
+    {"op": "set_variable", "path": "all.commercial.prod.dc1.web", "key": "max_clients", "value": 500},
+    {"op": "tag_nodes", "tag": "canary", "paths": ["all.commercial.prod.dc1.web.web07"]},
+    {"op": "delete_node", "path": "all.commercial.prod.dc1.web.web02"}]}'
+```
+
+- The operations are `create_node`, `update_node`, `delete_node`, `set_variable`, `unset_variable`,
+  `tag_nodes` and `untag_nodes`, at most 1,000 in a call. Each follows the rules of its own endpoint,
+  and sees the ones before it (create a group, then a host in it).
+- It is all or nothing. If one is refused, nothing is written, and `detail.operation` is its index
+  (from 0).
+- It is one revision: one preview (`dry_run`), and one [undo](#undo-a-change). Operations that change
+  nothing are fine; when none does, there is no revision.
+- To give a host another place, delete it first and create it after, or use `POST
+  /nodes/{path}/move`, which keeps its history. A batch cannot delete what it created.
+- Give a tag all its nodes in one `tag_nodes` instead of one operation per node: it is much faster.
+- To load a whole tree, use [`POST /import`](#yaml-import-bulk-and-the-easiest-start). It only adds
+  and changes; a batch can also delete.
+
 ### Tags
 
 Tags are named sets of paths for `--limit` and `hosts:` patterns. A member that's a group
@@ -776,8 +802,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 - `dry_run=true` is a query parameter on `POST /nodes`, `PATCH /nodes/{id}`, `POST
   /nodes/{id}/move`, `DELETE /nodes/{id}`, `PUT`/`DELETE /nodes/{id}/vars/{key}`,
-  `PUT`/`DELETE /variables/{name}` and `PUT`/`DELETE /tags/{name}`; `POST /import`, `POST
-  /nodes/restore` and the two revert routes take `"dry_run": true` in the body.
+  `PUT`/`DELETE /variables/{name}` and `PUT`/`DELETE /tags/{name}`; `POST /import`, `POST /batch`,
+  `POST /nodes/restore` and the two revert routes take `"dry_run": true` in the body.
 - The answer is the body the real write would give (ids a create or move would allocate are
   `null`), with `dry_run: true`, `revision` = the revision it is based on, and **`impact`**.
   A refusal is the same status and message the write would give.
