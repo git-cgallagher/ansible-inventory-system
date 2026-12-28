@@ -1,10 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, errorText } from "../api";
-import { Notice, Value } from "../components";
+import { ImpactSummary, Notice, Value } from "../components";
 import { when } from "../hooks";
 import { NodePicker, NON_HOST_KINDS } from "../NodePicker";
 import { href, navigate } from "../router";
-import type { AuditRow } from "../types";
+import type { AuditRow, RestoreResult, RevisionRow } from "../types";
 
 const PAGE = 50;
 // `node` (a path) + `key` follow a node through moves and renames (the server walks node.move rows).
@@ -19,6 +19,8 @@ export function AuditView({ params }: { params: URLSearchParams }) {
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [more, setMore] = useState(false);
   const [error, setError] = useState("");
+  const [restoring, setRestoring] = useState<number | null>(null); // the audit row's id
+  const [restored, setRestored] = useState<RestoreResult | null>(null);
   const key = params.toString();
 
   const load = async (before?: number) => {
@@ -34,6 +36,7 @@ export function AuditView({ params }: { params: URLSearchParams }) {
   };
 
   useEffect(() => {
+    setRestoring(null);
     setFilters(fromParams());
     load();
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -77,6 +80,11 @@ export function AuditView({ params }: { params: URLSearchParams }) {
         </div>
       </form>
       {error && <Notice kind="error">{error}</Notice>}
+      {restored && (
+        <Notice kind="ok" onClose={() => setRestored(null)}>
+          Restored <a href={href("tree", { path: restored.path })}>{restored.path}</a> as revision {restored.revision}: {counted(restored)}.
+        </Notice>
+      )}
       <table className="list audit">
         <thead>
           <tr>
@@ -116,6 +124,23 @@ export function AuditView({ params }: { params: URLSearchParams }) {
                     {r.request_id && <div className="muted">request {r.request_id}</div>}
                   </details>
                 )}
+                {r.action === "node.delete" && deletedPath(r) && restoring !== r.id && (
+                  <button type="button" className="link" onClick={() => setRestoring(r.id)} aria-label={`Restore ${deletedPath(r)}`}>
+                    restore {deletedPath(r)}
+                  </button>
+                )}
+                {restoring === r.id && (
+                  <RestorePanel
+                    path={deletedPath(r)!}
+                    deletedAt={r.revision!}
+                    onCancel={() => setRestoring(null)}
+                    onDone={(result) => {
+                      setRestoring(null);
+                      setRestored(result);
+                      load();
+                    }}
+                  />
+                )}
               </td>
               <td>{r.source}</td>
               <td>{r.revision}</td>
@@ -131,5 +156,71 @@ export function AuditView({ params }: { params: URLSearchParams }) {
         </button>
       )}
     </div>
+  );
+}
+
+function deletedPath(row: AuditRow): string | undefined {
+  return (row.before as { path?: string } | null)?.path;
+}
+
+function counted(r: RestoreResult): string {
+  return `${r.nodes} ${r.nodes === 1 ? "node" : "nodes"}, ${r.hosts} ${r.hosts === 1 ? "host" : "hosts"}`;
+}
+
+/** The dry run of `POST /nodes/restore`, then its confirmation. Restores what that very delete
+ * took: the state at the revision before it, not before the path's latest delete. */
+function RestorePanel({ path, deletedAt, onDone, onCancel }: { path: string; deletedAt: number; onDone: (r: RestoreResult) => void; onCancel: () => void }) {
+  const [preview, setPreview] = useState<RestoreResult | null>(null);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [before] = await api<RevisionRow[]>("/api/v1/revisions", { query: { before: deletedAt, limit: 1 } });
+        setPreview(await api<RestoreResult>("/api/v1/nodes/restore", { method: "POST", body: { path, revision: before?.id, dry_run: true } }));
+      } catch (e) {
+        setProblem(errorText(e));
+      }
+    })();
+  }, [path, deletedAt]);
+
+  const confirm = async () => {
+    if (!preview) return;
+    setBusy(true);
+    try {
+      onDone(await api<RestoreResult>("/api/v1/nodes/restore", { method: "POST", body: { path, revision: preview.from_revision }, ifMatch: preview.revision }));
+    } catch (e) {
+      setProblem(e instanceof ApiError && e.stale ? `Someone wrote since this preview (revision ${e.stale.current}); cancel and open it again.` : errorText(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="editor" aria-label={`Restore ${path}`}>
+      <strong>Restore {path}</strong>
+      {!preview && !problem && <p className="muted">Asking the server what would come back…</p>}
+      {problem && (
+        <p className="error" role="alert">
+          {problem}
+        </p>
+      )}
+      {preview && (
+        <>
+          <p>
+            Brings back <strong data-testid="restore-count">{counted(preview)}</strong> as they were at revision {preview.from_revision}, with their variables and tags.
+          </p>
+          {preview.impact && <ImpactSummary impact={preview.impact} />}
+        </>
+      )}
+      <div className="editor-foot">
+        <button type="button" disabled={!preview || busy} onClick={confirm}>
+          {busy ? "Working…" : "Confirm restore"}
+        </button>
+        <button type="button" className="secondary" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </section>
   );
 }

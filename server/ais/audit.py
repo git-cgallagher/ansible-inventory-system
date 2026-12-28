@@ -235,6 +235,11 @@ def audit_out(row: AuditLog) -> dict[str, Any]:
 _LINEAGE = {"node.move": "moved", "node.restore": "restored"}
 
 
+def last_node_at(session: Session, path: str) -> Node | None:
+    """The node that was at ``path`` last, when none is now: deleted, or moved away."""
+    return session.scalar(select(Node).where(Node.path == path, Node.deleted_rev.is_not(None)).order_by(Node.deleted_rev.desc(), Node.id.desc()).limit(1))
+
+
 def node_lineage(session: Session, node_id: int) -> list[int]:
     """Every id the node has had: ``node_id`` and, walking ``node.move`` and ``node.restore``
     rows backwards (their ``after.moved`` / ``after.restored`` map ``old_id`` → ``id`` for the

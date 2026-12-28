@@ -87,7 +87,10 @@ label { display: flex; flex-direction: column; gap: 0.25rem; }
 .topbar .muted { color: var(--bar-fg, var(--muted)); }
 .topbar button.link { color: var(--bar-fg, var(--accent)); }
 .topbar :focus-visible { outline-color: var(--bar-fg, var(--accent)); }
+.change-box { margin-left: auto; display: inline-flex; align-items: center; gap: 0.5rem; }
+.change-box a { color: inherit; }
 .who { margin-left: auto; }
+.change-box + .who { margin-left: 0; }
 main { padding: 1rem; }
 .page { max-width: 1100px; }
 

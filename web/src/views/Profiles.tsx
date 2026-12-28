@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, errorText } from "../api";
-import { ImpactSummary, Notice, Spinner, StrategyBadge, Value } from "../components";
+import { ImpactSummary, moved, Notice, Spinner, StrategyBadge, Value } from "../components";
 import { useApp } from "../context";
 import { latestRevision } from "../hooks";
 import { NodePicker, NON_HOST_KINDS } from "../NodePicker";
@@ -213,6 +213,21 @@ function ProfileDetail({ name }: { name: string }) {
     }
   };
 
+  /** One step earlier or later in that node's list, which is the whole list written anew. */
+  const reorder = async (path: string, step: -1 | 1) => {
+    try {
+      const node = await api<InvNode>(`/api/v1/nodes/${path}`);
+      const list = moved(node.profiles ?? [], name, step);
+      if (!list) {
+        setMsg({ kind: "ok", text: `${name} is already the ${step < 0 ? "first" : "last"} profile of ${path}.` });
+        return;
+      }
+      ask({ label: `Reorder the profiles of ${path}: ${list.join(", ")}`, url: `/api/v1/nodes/${node.id}/profiles`, method: "PUT", body: { profiles: list }, done: (r) => `Profiles of ${path} are now ${list.join(", ")}: revision ${r.revision}.` });
+    } catch (err) {
+      onError(err);
+    }
+  };
+
   if (error) return <Notice kind="error">{error}</Notice>;
   if (!doc) return <Spinner />;
   const keys = Object.keys(doc.vars).sort();
@@ -400,7 +415,20 @@ function ProfileDetail({ name }: { name: string }) {
                     <a href={href("tree", { path: a.path })}>{a.path}</a>
                   </td>
                   <td>{a.kind}</td>
-                  <td>{a.position}</td>
+                  <td>
+                    {a.position}
+                    {editable && (
+                      <>
+                        {" "}
+                        <button type="button" className="small secondary" disabled={pending !== null || a.position === 0} onClick={() => reorder(a.path, -1)} aria-label={`Apply earlier on ${a.path}`} title="Apply earlier: lower precedence">
+                          ↑
+                        </button>{" "}
+                        <button type="button" className="small secondary" disabled={pending !== null} onClick={() => reorder(a.path, 1)} aria-label={`Apply later on ${a.path}`} title="Apply later: higher precedence">
+                          ↓
+                        </button>
+                      </>
+                    )}
+                  </td>
                   <td className="actions">
                     {editable && (
                       <button type="button" className="small secondary" disabled={pending !== null} onClick={() => detach(a.path)} aria-label={`Detach from ${a.path}`}>

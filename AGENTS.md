@@ -186,7 +186,10 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   `restore_subtree(rev=)`); reuse them rather than calling a route's body. Conflicts are by
   footprint (paths, path+key, definition and tag names; a create/move/delete/restore covers the
   whole subtree): a later revision outside the reverted set that overlaps refuses with 409 unless
-  `force`, and `force` never skips an inverse that cannot apply.
+  `force`, and `force` never skips an inverse that cannot apply. With `force`, the inverses that
+  write **onto** a node (values, `meta`, its profile list) follow it through later moves
+  (`_live_or_moved`, `_path_now`) and leave a note; those about where a node is (create, move,
+  delete, restore) do not. A refusal names the revision in the way (`_why_gone`, `_refuse_attached`).
 - **A batch is nothing but its operations** (`ais.api_batch`, `POST /batch`): each `_Run` method calls
   the function its own route calls and records that route's audit row, so preview, revert, history
   and conflicts need no batch code. What a write does once is done once, around them. Two rules keep
@@ -331,7 +334,14 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   `node.restore` (`after.restored`) rows back through every id the node had (its own moves and
   its ancestors', and the deleted rows a restore replaced), so the history survives moves,
   renames, deletes and restores. Both maps cover the **whole subtree**, `[{old_id, id, …}]`; a
-  new write that re-creates nodes under new ids must record one too, or the history breaks.
+  new write that re-creates nodes under new ids must record one too, or the history breaks. A path
+  with no live node means the last node that was there (`audit.last_node_at`), so a deleted
+  node's history, and the Audit page's restore button on its `node.delete` row, stay reachable.
+- **The UI's change id** (`sessionStorage` `ais.change`, `web/src/api.ts`) goes on every request that
+  writes except the revert routes: a revert under the id it reverts would join that change.
+  `validChange` is `audit.CHANGE_RE`; keep them the same.
+- **Every UI write that can change a host is previewed** with `ImpactSummary`: dry run with the page's
+  revision, confirm with the preview's, and any edit of the form drops the preview.
 - **A restore makes new rows; it never revives deleted ones.** A node row is live over one
   interval `[created_rev, deleted_rev)`; clearing `deleted_rev` would make every revision between
   the delete and the restore show the subtree (and `host_path` find its hosts there). It

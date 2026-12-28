@@ -133,3 +133,13 @@ export function ImpactSummary({ impact }: { impact: Impact }) {
     </div>
   );
 }
+
+/** `list` with `item` one step earlier or later, or null when it is at that end already. */
+export function moved(list: string[], item: string, step: -1 | 1): string[] | null {
+  const at = list.indexOf(item);
+  const to = at + step;
+  if (at < 0 || to < 0 || to >= list.length) return null;
+  const out = [...list];
+  [out[at], out[to]] = [out[to], out[at]];
+  return out;
+}

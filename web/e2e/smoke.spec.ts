@@ -187,11 +187,19 @@ test("structure, definitions, tags and tokens from the UI; history follows a mov
   await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Tags" }).click();
   await page.getByRole("button", { name: "New tag" }).click();
   await page.getByRole("textbox", { name: "Tag name" }).fill("web-canary");
-  await page.getByRole("textbox", { name: "Members" }).fill("all.commercial.prod.dc1.web");
+  await page.getByRole("combobox", { name: "Add a member" }).fill("prod.dc1.web");
+  await page.getByRole("option", { name: "all.commercial.prod.dc1.web", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Members" })).toHaveValue("all.commercial.prod.dc1.web\n");
   await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByTestId("impact-total")).toHaveText("This changes 2 hosts"); // previewed: web01 and web02 join the group
+  await page.getByRole("button", { name: "Confirm save" }).click();
   await expect(page.getByRole("status")).toContainText("Saved tag web-canary");
   await expect(page.locator('tr[data-name="web-canary"]')).toContainText("all.commercial.prod.dc1.web");
   await expect(page.locator('tr[data-name="web-canary"]')).toContainText("group web_canary");
+  await page.getByRole("button", { name: "Delete tag web-canary" }).click();
+  const untag = page.getByLabel("Deleting tag web-canary", { exact: true });
+  await expect(untag.getByTestId("impact-total")).toHaveText("This changes 2 hosts");
+  await untag.getByRole("button", { name: "Cancel" }).click();
 
   // --- mint a token (shown once), then revoke it
   await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Tokens" }).click();
@@ -238,6 +246,49 @@ test("deleting a group shows the node and host counts and confirms them", async 
   await expect(page.getByRole("heading", { level: 1, name: "dc2" })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Deleted 4 node(s) (2 host(s)) under all.federal.prod.dc2.web");
   await expect(page.getByRole("treeitem", { name: "web", exact: true })).toHaveCount(0);
+
+  // issue 40: its history is still found by path, and the delete's row brings it back
+  await page.goto("/#/audit?node=all.federal.prod.dc2.web");
+  await page.getByRole("button", { name: "Restore all.federal.prod.dc2.web" }).click();
+  const restore = page.getByRole("region", { name: "Restore all.federal.prod.dc2.web" });
+  await expect(restore.getByTestId("restore-count")).toHaveText("4 nodes, 2 hosts");
+  await expect(restore.getByTestId("impact-total")).toHaveText("This changes 2 hosts");
+  await restore.getByRole("button", { name: "Confirm restore" }).click();
+  await expect(page.getByRole("status")).toContainText("Restored all.federal.prod.dc2.web as revision ");
+  await expect(page.locator("table.audit tbody tr").first()).toContainText("node.restore");
+  await page.getByRole("status").getByRole("link").click();
+  await expect(page.getByRole("heading", { level: 1, name: "web" })).toBeVisible();
+});
+
+// Issue 41: edits made in the UI under one change id are one change to revert.
+test("a change id on the UI's own writes", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("E-mail").fill(EMAIL);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const box = page.getByRole("textbox", { name: "Change id" });
+  await box.fill("no spaces");
+  await expect(page.getByRole("banner").getByRole("alert")).toContainText("not a change id");
+  await box.fill("UI-41");
+  await page.goto("/#/tree?path=all.commercial.lab");
+  for (const key of ["ui_change_a", "ui_change_b"]) {
+    await page.getByRole("button", { name: "Add variable" }).click();
+    await page.getByRole("combobox", { name: "Key" }).fill(key);
+    await page.getByRole("textbox", { name: "Value" }).fill("1");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Confirm save" }).click();
+    await expect(page.getByRole("status")).toContainText(key);
+  }
+  await page.reload(); // kept for the tab
+  await expect(box).toHaveValue("UI-41");
+  await page.getByRole("banner").getByRole("link", { name: "show" }).click();
+  await expect(page.locator("table.list tbody tr")).toHaveCount(2);
+  await page.getByRole("button", { name: "Revert change UI-41" }).click();
+  const panel = page.getByRole("region", { name: "Revert change UI-41" });
+  await expect(panel.getByTestId("revert-ops")).toHaveText("2 operation(s)");
+  await panel.getByRole("button", { name: "Confirm revert of change UI-41" }).click();
+  await expect(page.getByRole("status")).toContainText("Reverted change UI-41");
+  await expect(page.locator("table.list tbody tr")).toHaveCount(2); // the revert is not part of the change
 });
 
 // Issue 21: writes tagged with a change id are listed and reverted together from the Revisions
@@ -281,10 +332,10 @@ test("revert a change set and then the revert, from the Revisions page", async (
   await expect(panel.getByTestId("revert-ops")).toHaveText("2 operation(s)");
   await expect(panel).toContainText("delete all.commercial.lab.dc1.web.lab-web02");
   await expect(panel).toContainText("set http_port on all.commercial.lab.dc1.web to 8081");
-  await expect(panel.getByTestId("revert-hosts")).toHaveText("2 hosts");
-  const hosts = panel.getByRole("list", { name: "Hosts that would change" });
-  await expect(hosts).toContainText("lab-web02 removed");
-  await expect(hosts).toContainText("lab-web01 changed (http_port)");
+  await expect(panel.getByTestId("impact-total")).toHaveText("This changes 2 hosts");
+  await panel.getByText("Show all 2").click();
+  await expect(panel.getByTestId("impact")).toContainText("lab-web02");
+  await expect(panel.getByTestId("impact")).toContainText("http_port");
   const based = Number((await panel.getByText(/^based on revision \d+$/).textContent())?.replace("based on revision ", ""));
   const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/v1/changes/E2E-21/revert") && !(r.postData() ?? "").includes("dry_run"));
   await panel.getByRole("button", { name: "Confirm revert of change E2E-21" }).click();
@@ -442,6 +493,12 @@ test("saving an undeclared key that looks like a typo shows the hint", async ({ 
   await expect(hint).toContainText("Saved pakcages: revision ");
   await expect(hint).toContainText("pakcages at all.federal is not declared; did you mean packages (declared)?");
   await expect(page.locator('table.vars:not(.inherited) tr[data-key="pakcages"]')).toBeVisible(); // stored anyway
+  // issue 45: and the Variables page lists it afterwards, until it is declared or gone
+  await page.goto("/#/variables");
+  const typo = page.getByRole("table", { name: "Possible typos" }).locator('tr[data-name="pakcages"]');
+  await expect(typo).toContainText("packages (declared)");
+  await expect(typo).toContainText("all.federal");
+  await typo.getByRole("link", { name: "all.federal" }).click();
 
   // a declared key saves with a plain confirmation
   await page.getByRole("button", { name: "Edit packages" }).click();

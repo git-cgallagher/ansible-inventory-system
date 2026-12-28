@@ -260,19 +260,23 @@ What each page does:
   subtree (the dialog shows how many nodes and hosts go and confirms that count), from the node
   page. Saving or removing a value, a move and a delete first show how many hosts it changes
   (expand for the list); the confirmation carries the preview's revision as `If-Match`.
+- **Change id**: the "Change" field in the top bar puts a ticket number on every write of the tab,
+  so one revert undoes them all.
 - **Consolidate**: values that several groups or hosts repeat, and the group above that could set
   each one once. "Review" (or "move up" on a node's variable) shows which nodes lose their copy and
   asks, for every branch without the variable, whether it inherits the value or gets an override;
   then the usual preview and confirmation. One revision, undone by one revert.
 - **Variables**: declare a variable's merge strategy, description and JSON Schema (a save or an
-  undeclare shows the hosts it changes first).
-- **Tags**: create, edit and delete tags and their member paths.
+  undeclare shows the hosts it changes first), and see undeclared names that look like typos.
+- **Tags**: create, edit and delete tags; members come from the node picker or a pasted list of
+  paths, and every write shows the hosts it regroups first.
 - **Tokens**: mint API tokens for the plugin and the modules (capped role, expiry; the secret is
   shown once) and revoke them.
 - **Diff** a host between any two revisions, and browse **revisions** and the **audit log**
   (editor role), including "history" links from a node or a key that follow it across moves and
   renames. Both filter by change id; **Revert** on a revision (or on a change) shows the dry run
-  (operations, hosts that would change, or the conflicts) before it writes.
+  (operations, hosts that would change, or the conflicts) before it writes, and **restore** on a
+  delete's audit row brings the subtree back.
 
 ### Managing the inventory from Ansible
 
@@ -505,7 +509,8 @@ AIS_E2E_ANSIBLE_BIN=/path/to/other-venv/bin ../.venv/bin/python -m pytest -q   #
 The web UI has a Playwright smoke test (sign in, keyboard tree, inherited values, an edit
 that hits and recovers from a 409, render, diff, audit, a deep link; then add, move and delete
 a node with the key history surviving the move, a schema-checked definition, a tag, a token; deleting a
-group confirms its node and host counts; reverting a change; searching a variable from the tree, the
+group confirms its node and host counts, and restoring it from the audit log; a change id on UI
+writes; reverting a change; searching a variable from the tree, the
 Variables page and a node page, by value, and its history by key; the map by click and keyboard,
 with a group, a `group_vars` block and a host added from it) against a throwaway
 server on the seed tree; CI runs it in the `web` job:

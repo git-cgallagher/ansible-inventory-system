@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { api, ApiError, errorText } from "../api";
-import { ImpactSummary, Notice, Provenance, Spinner, StrategyBadge, Value } from "../components";
+import { ImpactSummary, moved, Notice, Provenance, Spinner, StrategyBadge, Value } from "../components";
 import { useApp } from "../context";
 import { href } from "../router";
 import type { ImportResult, InvNode, ProfileRow, RenderResult, WriteResult } from "../types";
@@ -382,8 +382,10 @@ export function NodeDetail({
   );
 }
 
-/** The profiles attached to a node (issue 22), in application order, with attach and detach.
- * Both preview first (a dry run with `If-Match` = the page's revision) and the confirmation
+type ProfileEdit = { label: string; verb: string; url: string; method: "PUT" | "DELETE"; body?: unknown; done: string };
+
+/** The profiles attached to a node (issue 22), in application order, with attach, detach and reorder.
+ * All preview first (a dry run with `If-Match` = the page's revision) and the confirmation
  * carries the preview's revision, like value edits. */
 function NodeProfiles(props: {
   node: InvNode;
@@ -396,7 +398,7 @@ function NodeProfiles(props: {
   const { node, attached, revision, editable } = props;
   const [names, setNames] = useState<string[] | null>(null);
   const [choice, setChoice] = useState("");
-  const [pending, setPending] = useState<{ kind: "attach" | "detach"; name: string; preview: WriteResult | null } | null>(null);
+  const [pending, setPending] = useState<(ProfileEdit & { preview: WriteResult | null }) | null>(null);
 
   useEffect(() => {
     if (!editable) return;
@@ -405,12 +407,15 @@ function NodeProfiles(props: {
       .catch(() => setNames([]));
   }, [editable]);
 
-  const url = (name: string) => `/api/v1/nodes/${node.id}/profiles/${encodeURIComponent(name)}`;
-  const ask = async (kind: "attach" | "detach", name: string) => {
-    setPending({ kind, name, preview: null });
+  const url = `/api/v1/nodes/${node.id}/profiles`;
+  const attach = (name: string): ProfileEdit => ({ label: `Attaching ${name}`, verb: "attach", url: `${url}/${encodeURIComponent(name)}`, method: "PUT", body: {}, done: `Attached profile ${name} to ${node.path}` });
+  const detach = (name: string): ProfileEdit => ({ label: `Detaching ${name}`, verb: "detach", url: `${url}/${encodeURIComponent(name)}`, method: "DELETE", done: `Detached profile ${name} from ${node.path}` });
+  const reorder = (list: string[]): ProfileEdit => ({ label: `Reordering to ${list.join(", ")}`, verb: "order", url, method: "PUT", body: { profiles: list }, done: `Profiles of ${node.path} are now ${list.join(", ")}` });
+  const ask = async (edit: ProfileEdit) => {
+    setPending({ ...edit, preview: null });
     try {
-      const preview = await api<WriteResult>(url(name), { method: kind === "attach" ? "PUT" : "DELETE", body: kind === "attach" ? {} : undefined, ifMatch: revision, query: { dry_run: true } });
-      setPending({ kind, name, preview });
+      const preview = await api<WriteResult>(edit.url, { method: edit.method, body: edit.body, ifMatch: revision, query: { dry_run: true } });
+      setPending({ ...edit, preview });
     } catch (e) {
       setPending(null);
       props.onError(e);
@@ -418,12 +423,12 @@ function NodeProfiles(props: {
   };
   const confirm = async () => {
     if (!pending?.preview) return;
-    const { kind, name, preview } = pending;
+    const edit = pending;
     setPending(null);
     try {
-      const r = await api<WriteResult>(url(name), { method: kind === "attach" ? "PUT" : "DELETE", body: kind === "attach" ? {} : undefined, ifMatch: preview.revision });
+      const r = await api<WriteResult>(edit.url, { method: edit.method, body: edit.body, ifMatch: edit.preview!.revision });
       setChoice("");
-      props.onDone(`${kind === "attach" ? "Attached" : "Detached"} profile ${name} ${kind === "attach" ? "to" : "from"} ${node.path}: revision ${r.revision}.`);
+      props.onDone(`${edit.done}: revision ${r.revision}.`);
     } catch (e) {
       props.onError(e);
     }
@@ -441,8 +446,18 @@ function NodeProfiles(props: {
           {attached.map((name) => (
             <li key={name} data-profile={name}>
               <a href={href("profiles", { name })}>{name}</a>
+              {editable &&
+                attached.length > 1 &&
+                ([-1, 1] as const).map((step) => {
+                  const list = moved(attached, name, step);
+                  return (
+                    <button key={step} type="button" className="small secondary" disabled={pending !== null || !list} onClick={() => list && ask(reorder(list))} aria-label={`Apply ${name} ${step < 0 ? "earlier" : "later"}`}>
+                      {step < 0 ? "↑" : "↓"}
+                    </button>
+                  );
+                })}
               {editable && (
-                <button type="button" className="small secondary" disabled={pending !== null} onClick={() => ask("detach", name)} aria-label={`Detach ${name}`}>
+                <button type="button" className="small secondary" disabled={pending !== null} onClick={() => ask(detach(name))} aria-label={`Detach ${name}`}>
                   Detach
                 </button>
               )}
@@ -455,7 +470,7 @@ function NodeProfiles(props: {
           className="inline-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (choice) ask("attach", choice);
+            if (choice) ask(attach(choice));
           }}
         >
           <label>
@@ -475,12 +490,12 @@ function NodeProfiles(props: {
         </form>
       )}
       {pending && (
-        <div className="preview-row" aria-label={`${pending.kind === "attach" ? "Attaching" : "Detaching"} ${pending.name}`}>
+        <div className="preview-row" aria-label={pending.label}>
           {pending.preview?.impact ? (
             <>
               <ImpactSummary impact={pending.preview.impact} />
               <button type="button" className="small" onClick={confirm}>
-                Confirm {pending.kind}
+                Confirm {pending.verb}
               </button>{" "}
               <button type="button" className="small secondary" onClick={() => setPending(null)}>
                 Cancel

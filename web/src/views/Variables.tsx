@@ -4,7 +4,7 @@ import { ImpactSummary, Notice, Spinner, StrategyBadge, Value } from "../compone
 import { useApp } from "../context";
 import { latestRevision } from "../hooks";
 import { href } from "../router";
-import type { Definition, Revisioned, Strategy, WriteResult } from "../types";
+import type { Definition, LintKey, Revisioned, Strategy, WriteResult } from "../types";
 import { STRATEGIES, canEdit } from "../types";
 import { formatValue, parseValue } from "../value";
 
@@ -99,6 +99,7 @@ export function VariablesView() {
         </button>
       )}
       {editing === "new" && <DefinitionForm revision={data.revision} onDone={done} onError={onError} onCancel={() => setEditing(null)} />}
+      <Typos revision={data.revision} />
       <table className="list definitions">
         <thead>
           <tr>
@@ -266,5 +267,60 @@ function DefinitionForm(props: { initial?: Definition; revision: number; onDone:
         <span className="muted">based on revision {preview?.revision ?? props.revision}</span>
       </div>
     </form>
+  );
+}
+
+/** Undeclared names that look like typos of known ones (`GET /vars/lint`), or nothing. */
+function Typos({ revision }: { revision: number }) {
+  const [keys, setKeys] = useState<LintKey[]>([]);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    api<{ keys: LintKey[] }>("/api/v1/vars/lint")
+      .then((r) => {
+        setKeys(r.keys);
+        setError("");
+      })
+      .catch((e) => setError(errorText(e)));
+  }, [revision]);
+
+  if (error) return <Notice kind="error">Could not check for typos: {error}</Notice>;
+  if (keys.length === 0) return null;
+  return (
+    <section aria-labelledby="typos-title">
+      <h2 id="typos-title">Possible typos</h2>
+      <p className="muted hint">Names that are not declared and are very close to one that is, or to one many nodes set. Declare a name that is right.</p>
+      <table className="list typos" aria-labelledby="typos-title">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Did you mean</th>
+            <th>Set on</th>
+          </tr>
+        </thead>
+        <tbody>
+          {keys.map((k) => (
+            <tr key={k.key} data-name={k.key}>
+              <th scope="row">
+                <a href={href("search", { key: k.key, exact: "1" })}>
+                  <code>{k.key}</code>
+                </a>
+              </th>
+              <td>
+                <code>{k.did_you_mean}</code> <span className="muted">({k.declared ? "declared" : "widely used"})</span>
+              </td>
+              <td>
+                {k.paths.map((p) => (
+                  <div key={p}>
+                    <a href={href("tree", { path: p })}>{p}</a>
+                  </div>
+                ))}
+                {k.nodes > k.paths.length && <span className="muted">and {k.nodes - k.paths.length} more</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   );
 }

@@ -383,11 +383,67 @@ def test_a_later_move_of_an_ancestor_conflicts(editor, session, built):  # noqa:
     moved = _node_move(editor, first).json()["revision"]
     r = _revert(editor, first, moved)
     assert r.status_code == 409 and r.json()["detail"]["conflicts"][0]["action"] == "node.move"
-    # force skips the check, never the impossible: the node is not at that path any more
+    # force follows the node to where it is now (issue #41)
+    now = _new_path(editor, moved, POD)
     r = _revert(editor, first, moved, force=True)
-    assert r.status_code == 409 and r.json()["detail"]["error"] == "cannot apply"
-    assert f"{POD} does not exist now" in r.json()["detail"]["message"]
-    assert current_rev(editor) == moved
+    assert r.status_code == 201, r.text
+    assert r.json()["operations"][0]["before"]["path"] == now and now in r.json()["notes"][0]
+    assert "owner" not in editor.get(f"/api/v1/nodes/{now}").json()["vars"]
+
+
+def _new_path(client, moved: int, path: str) -> str:
+    (row,) = client.get("/api/v1/audit", params={"revision": moved, "action": "node.move"}).json()
+    return next(m["to"] for m in row["after"]["moved"] if m["from"] == path)
+
+
+def test_force_follows_moves_for_every_value_kind(editor, session, built):  # noqa: F811
+    """A value, metadata, a profile list and an import's values, across two moves, with another
+    node at the old path by then."""
+    rev = built
+    writes = []
+    for kind in (_var_new, _node_patch):
+        rev = kind(editor, rev).json()["revision"]
+        writes.append(rev)
+    group = f"{EAST}.web-tier"
+    rev = editor.put("/api/v1/profiles/fp", json={"vars": {"fp": 1}}, if_match=rev).json()["revision"]
+    rev = editor.put(f"/api/v1/nodes/{group}/profiles/fp", json={}, if_match=rev).json()["revision"]
+    writes.append(rev)
+    r = editor.put(f"/api/v1/nodes/{group}/vars/fv", json={"value": 1}, if_match=rev)
+    rev = r.json()["revision"]
+    writes.append(rev)
+    rev = editor.post(f"/api/v1/nodes/{group}/move", json={"name": "step"}, if_match=rev).json()["revision"]
+    rev = editor.post(f"/api/v1/nodes/{EAST}.step/move", json={"name": "final"}, if_match=rev).json()["revision"]
+    rev = editor.post("/api/v1/nodes", json={"parent_path": EAST, "name": "web-tier", "kind": "group", "vars": {"fv": 9}}, if_match=rev).json()["revision"]
+    for write in reversed(writes):
+        r = _revert(editor, write, rev, force=True)
+        assert r.status_code == 201, r.text
+        rev = r.json()["revision"]
+    final = editor.get(f"/api/v1/nodes/{EAST}.final").json()
+    assert "fv" not in final["vars"] and "fp" not in final["profiles"]
+    assert editor.get(f"/api/v1/nodes/{group}").json()["vars"] == {"fv": 9}  # the newcomer is not touched
+
+
+def test_what_cannot_be_forced_names_the_revision_in_the_way(editor, session, built):  # noqa: F811
+    rev = built
+    created = editor.post("/api/v1/nodes", json={"parent_path": EAST, "name": "cache", "kind": "group"}, if_match=rev).json()["revision"]
+    moved = editor.post(f"/api/v1/nodes/{EAST}.cache/move", json={"name": "cache2"}, if_match=created).json()["revision"]
+    r = _revert(editor, created, moved, force=True)
+    assert r.status_code == 409 and f"revision {moved} moved it to {EAST}.cache2. Revert that first" in r.json()["detail"]["message"]
+    value = editor.put(f"/api/v1/nodes/{EAST}.cache2/vars/x", json={"value": 1}, if_match=moved).json()["revision"]
+    gone = editor.delete(f"/api/v1/nodes/{EAST}.cache2", if_match=value).json()["revision"]
+    r = _revert(editor, value, gone, force=True)
+    assert r.status_code == 409 and f"revision {gone} deleted it. Revert that first" in r.json()["detail"]["message"]
+    assert current_rev(editor) == gone
+
+
+def test_undoing_a_profiles_creation_names_what_attached_it(editor, session, built):  # noqa: F811
+    created = editor.put("/api/v1/profiles/late", json={"vars": {"a": 1}}, if_match=built).json()["revision"]
+    attached = editor.put(f"/api/v1/nodes/{EAST}/profiles/late", json={}, if_match=created).json()["revision"]
+    r = _revert(editor, created, attached)
+    message = r.json()["detail"]["message"]
+    assert r.status_code == 409 and f"since revision {attached}: {EAST}" in message and "detach=true" not in message
+    undone = _revert(editor, attached, attached).json()["revision"]
+    assert _revert(editor, created, undone).status_code == 201
 
 
 def test_force_never_deletes_what_the_reverted_write_did_not_create(editor, session, built):  # noqa: F811

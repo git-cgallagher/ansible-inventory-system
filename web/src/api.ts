@@ -68,6 +68,36 @@ export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler;
 }
 
+const CHANGE_KEY = "ais.change";
+/** The server's rule for a change id (`audit.CHANGE_RE`), without what looks like a token. */
+const CHANGE_RULE = /^(?!ais_)[A-Za-z0-9][A-Za-z0-9._:+@-]{0,63}$/i;
+
+export function validChange(text: string): boolean {
+  return text === "" || CHANGE_RULE.test(text);
+}
+
+let change = "";
+try {
+  change = sessionStorage.getItem(CHANGE_KEY) ?? "";
+} catch {
+  /* storage blocked: it lasts as long as this page */
+}
+
+/** The change id this tab's writes carry (`X-AIS-Change`), or "". */
+export function currentChange(): string {
+  return change;
+}
+
+export function setChange(next: string): void {
+  change = next;
+  try {
+    if (next) sessionStorage.setItem(CHANGE_KEY, next);
+    else sessionStorage.removeItem(CHANGE_KEY);
+  } catch {
+    /* as above */
+  }
+}
+
 export interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
@@ -88,6 +118,8 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
   const headers: Record<string, string> = { Accept: "application/json", "X-AIS-Source": "ui" };
   if (session) headers.Authorization = `Bearer ${session.token}`;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  // A revert is not part of the change it undoes, so it carries none.
+  if (change && opts.method && opts.method !== "GET" && !path.endsWith("/revert")) headers["X-AIS-Change"] = change;
   if (opts.ifMatch !== undefined) headers["If-Match"] = `"${opts.ifMatch}"`;
   const resp = await fetch(url, {
     method: opts.method ?? "GET",

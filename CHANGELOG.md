@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Restore from the web UI** (#40): a `node.delete` row on the Audit page has a restore button, with
+  the counts and hosts first. `GET /api/v1/audit?node=<path>` now also finds a deleted node.
+- **A change id for web UI writes** (#41): the "Change" field in the top bar. Reverts leave it out.
+- **Web UI: possible typos, profile order, tag previews** (#45). The Variables page lists undeclared
+  names that look like typos; arrows reorder a node's profiles; saving or deleting a tag shows the
+  hosts first, and members can be picked; the revert preview is the same impact view as elsewhere.
 - **Which hosts lack a variable** (#42): `GET /api/v1/vars/hosts?missing=true`, `ais vars KEY
   --missing`, `missing: true` in the `variable_info` module, and "Hosts without it" on the Search page.
 - **`variable_info` can look for a stored null** (#42): `is_null: true`, since Ansible cannot tell
@@ -73,6 +79,8 @@
   Consolidate and themes), taken on the example tree.
 
 ### Changed
+- **A forced revert follows a node that moved** (#41): its values, `meta` and profile list go back at
+  the new path, with a note, instead of being refused. Refusals name the revision in the way.
 - **Variable search finds parts of names and values.** The web UI's Search page, the find box above
   the tree and `ais vars` now match any part of a variable's name, and of its value, ignoring case.
   A name that several variables contain lists them, with how many nodes set each and their most

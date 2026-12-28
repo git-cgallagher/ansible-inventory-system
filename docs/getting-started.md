@@ -639,7 +639,8 @@ node `PUT /api/v1/nodes/{id}/profiles` (the whole ordered list), `PUT`/`DELETE
 (`profile.create`, `profile.update`, `profile.delete`, `profile.attach`, `profile.detach`,
 `node.profiles`), which `POST /api/v1/revisions/{id}/revert` undoes exactly. In the UI, the
 **Profiles** page edits values with the same editor and preview as a node, and lists where a
-profile is attached; a node's page lists its profiles with attach and detach (both previewed).
+profile is attached; a node's page lists its profiles with attach and detach. Both pages reorder a
+node's profiles with the arrows (a later profile wins). All of it is previewed.
 
 **Everything else knows about them.**
 
@@ -719,7 +720,7 @@ when one is close it still writes it but says so:
 - **Clean up what is already there** with `ais lint` (exit status 1 when it finds something, so a
   pipeline can gate on it) or `GET /api/v1/vars/lint`: every live undeclared key that looks like
   a typo, with its suggestion, how many nodes set it and the first paths. Then `ais vars <key>`
-  shows where it is set.
+  shows where it is set. The UI's **Variables** page lists them too, under "Possible typos".
 
 ### Strict mode
 
@@ -1057,7 +1058,9 @@ Roles are global: there's no "editor of `all.federal` only" yet.
   the host does not exist (`/hosts/{name}/snapshots/{rev}` and `/diff` answer 404 for those
   revisions), and `/diff` from before the delete to after the restore is `identical`; the
   background pass stores no new row for a host that came back unchanged (the row's `absent` shows
-  the gap). Tag memberships come
+  the gap). In the UI, the Audit page has a **restore** button on the row of each delete: it shows
+  the counts and the impact first, and brings back what that delete removed (`GET
+  /api/v1/audit?node=<path>` finds the row by the path the node had). Tag memberships come
   back unless the tag itself was deleted since (`DELETE /tags/{name}` removes every
   membership; a `PUT /tags/{name}` only replaces the live members, so the deleted nodes' stay).
   The two-step path still works too, for a restore into another server or an edited copy:
@@ -1210,6 +1213,8 @@ curl -s -H "$H" 'http://127.0.0.1:8000/api/v1/audit?change=SRE-1234'       # and
 ```
 
 The UI's Revisions and Audit pages show the id and filter by it (`#/revisions?change=SRE-1234`).
+An editor's top bar has a **Change** field: fill it in and every write you make in that tab carries
+the id, until you empty it or sign out. A revert does not, or it would become part of the change.
 An id is 1 to 64 characters from letters, digits and `._:+@-`, starting with a letter or digit
 (`SRE-1234`, `CHG0012345`, `deploy:2026-11-05.3`). Anything else is refused with a 400 that does
 not repeat the value, and so is anything starting `ais_`: a token pasted into the wrong field
@@ -1236,7 +1241,8 @@ ais revert --revision 59 --message "back out the DNS change"
 From a playbook, the `revert` module (`revert_change: SRE-1234` or `revision: 59`) does the
 same; its check mode is the dry run, and a change that is already reverted is not a change.
 In the UI, each revision has a Revert button, and a change filter adds "Revert change …"; both
-show the dry run first and send the revision it was computed at as `If-Match`.
+show the dry run first (what it writes and the hosts it changes) and send the revision it was
+computed at as `If-Match`.
 
 The server applies the inverse of every audited write, newest first, and records each as an
 ordinary audit row (`variable.set`, `node.move`, `node.restore`, …) plus one `revert` row, so
@@ -1269,9 +1275,11 @@ node, the same definition or the same tag, the revert is refused with 409 and th
 (`conflicts`: which revision, what it did, who, and what overlapped). Revert those first,
 newest first, or send `"force": true` (`--force`, `force: true`) to revert over them, which
 overwrites what they did to those things. A change's own revisions never conflict with each
-other. `force` never makes the revert guess: an inverse that cannot apply now (the node moved
-away, the path is taken, a JSON Schema tightened since rejects the old value) is refused either
-way, with what blocked it. Reverting something that was already reverted answers 409
+other. With `force`, a value, `meta` or a node's profile list goes back onto a node that has
+moved or been renamed since, at its new path, and `notes` says so. `force` never makes the revert
+guess: an inverse that cannot apply now (the node is deleted, the path is taken, a JSON Schema
+tightened since rejects the old value) is refused either way, with what blocked it and the
+revision that did. Reverting something that was already reverted answers 409
 `already reverted` with the revision that did it. A change id can be used again after a rollback:
 reverting it then undoes only its revisions that are still in effect.
 

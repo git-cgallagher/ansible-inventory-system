@@ -20,6 +20,7 @@ export interface InvNode {
   created_rev: number | null;
   deleted_rev: number | null;
   vars?: Record<string, unknown>;
+  profiles?: string[]; // in application order (`GET /nodes/{ref}` only)
 }
 
 export interface Definition {
@@ -153,8 +154,16 @@ export interface RevertResult {
   operations: RevertOperation[];
   forced_over: RevertConflict[];
   notes: string[];
-  hosts_changed?: number;
-  hosts?: { host: string; status: string; added?: Record<string, unknown>; removed?: Record<string, unknown>; changed?: Record<string, unknown> }[];
+  impact?: Impact;
+}
+
+/** `GET /vars/lint`: an undeclared name that looks like a typo of a known one. */
+export interface LintKey {
+  key: string;
+  did_you_mean: string;
+  declared: boolean; // the suggestion is declared (else it is only widely used)
+  nodes: number;
+  paths: string[];
 }
 
 /** A revision where a host's resolved variables changed (`GET /hosts/{name}/snapshots`). */
@@ -303,6 +312,14 @@ export interface TokenRow {
 export interface DeleteResult extends WriteResult {
   dry_run: boolean;
   deleted: string[];
+  nodes: number;
+  hosts: number;
+}
+
+/** `POST /nodes/restore`: a deleted subtree, back as it was at `from_revision`. */
+export interface RestoreResult extends WriteResult {
+  path: string;
+  from_revision: number;
   nodes: number;
   hosts: number;
 }

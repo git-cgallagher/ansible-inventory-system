@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, errorText } from "../api";
-import { Notice, Spinner } from "../components";
+import { ImpactSummary, Notice, Spinner } from "../components";
 import { useApp } from "../context";
 import { latestRevision } from "../hooks";
+import { NodePicker } from "../NodePicker";
 import { href } from "../router";
 import type { Revisioned, TagRow, WriteResult } from "../types";
 import { canEdit } from "../types";
@@ -13,8 +14,8 @@ const groupOf = (name: string) => name.replace(/[^A-Za-z0-9_]/g, "_");
 type Msg = { kind: "ok" | "warn" | "error"; text: string } | null;
 
 /** Tags (`/tags`): extra var-less groups under `all` for targeting (`--limit canary`). A member
- * is a node path; a group member contributes every host under it. Not temporal, so writes carry
- * the revision read together with the list. */
+ * is a node path; a group member contributes every host under it. Not temporal, so previews carry
+ * the revision read together with the list, and confirmations the preview's. */
 export function TagsView() {
   const { session } = useApp();
   const editable = canEdit(session.role);
@@ -22,7 +23,7 @@ export function TagsView() {
   const [error, setError] = useState("");
   const [msg, setMsg] = useState<Msg>(null);
   const [editing, setEditing] = useState<TagRow | "new" | null>(null);
-  const [confirm, setConfirm] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<{ name: string; preview: WriteResult | null } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -47,15 +48,29 @@ export function TagsView() {
 
   const done = (text: string) => {
     setEditing(null);
-    setConfirm(null);
+    setRemoving(null);
     setMsg({ kind: "ok", text });
     load();
   };
 
-  const remove = async (name: string) => {
+  const askRemove = async (name: string) => {
     if (!data) return;
+    setRemoving({ name, preview: null });
     try {
-      const r = await api<WriteResult>(`/api/v1/tags/${encodeURIComponent(name)}`, { method: "DELETE", ifMatch: data.revision });
+      const preview = await api<WriteResult>(`/api/v1/tags/${encodeURIComponent(name)}`, { method: "DELETE", ifMatch: data.revision, query: { dry_run: true } });
+      setRemoving({ name, preview });
+    } catch (e) {
+      setRemoving(null);
+      onError(e);
+    }
+  };
+
+  const remove = async () => {
+    if (!removing?.preview) return;
+    const { name, preview } = removing;
+    setRemoving(null);
+    try {
+      const r = await api<WriteResult>(`/api/v1/tags/${encodeURIComponent(name)}`, { method: "DELETE", ifMatch: preview.revision });
       done(`Deleted tag ${name}: revision ${r.revision}.`);
     } catch (e) {
       onError(e);
@@ -125,12 +140,18 @@ export function TagsView() {
                     <button type="button" className="small" onClick={() => setEditing(t)} aria-label={`Edit tag ${t.name}`}>
                       Edit
                     </button>
-                    {confirm === t.name ? (
-                      <button type="button" className="small danger" onClick={() => remove(t.name)} aria-label={`Confirm deleting tag ${t.name}`}>
-                        Confirm
-                      </button>
+                    {removing?.name === t.name ? (
+                      <div className="preview-row" aria-label={`Deleting tag ${t.name}`}>
+                        {removing.preview?.impact ? <ImpactSummary impact={removing.preview.impact} /> : <span className="muted">Asking the server what this would change…</span>}
+                        <button type="button" className="small danger" disabled={!removing.preview} onClick={remove} aria-label={`Confirm deleting tag ${t.name}`}>
+                          Confirm
+                        </button>{" "}
+                        <button type="button" className="small secondary" onClick={() => setRemoving(null)}>
+                          Cancel
+                        </button>
+                      </div>
                     ) : (
-                      <button type="button" className="small secondary" onClick={() => setConfirm(t.name)} aria-label={`Delete tag ${t.name}`}>
+                      <button type="button" className="small secondary" onClick={() => askRemove(t.name)} aria-label={`Delete tag ${t.name}`}>
                         Delete
                       </button>
                     )}
@@ -151,6 +172,8 @@ function TagForm(props: { initial?: TagRow; revision: number; onDone: (text: str
   const [name, setName] = useState(init?.name ?? "");
   const [description, setDescription] = useState(init?.description ?? "");
   const [members, setMembers] = useState((init?.members ?? []).join("\n"));
+  const [adding, setAdding] = useState("");
+  const [preview, setPreview] = useState<WriteResult | null>(null);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -164,20 +187,36 @@ function TagForm(props: { initial?: TagRow; revision: number; onDone: (text: str
       .split(/[\s,]+/)
       .map((m) => m.trim())
       .filter(Boolean);
+    const url = `/api/v1/tags/${encodeURIComponent(name)}`;
+    const body = { description: description.trim() || null, members: paths };
     setBusy(true);
     setProblem("");
     try {
-      const r = await api<WriteResult>(`/api/v1/tags/${encodeURIComponent(name)}`, {
-        method: "PUT",
-        body: { description: description.trim() || null, members: paths },
-        ifMatch: props.revision,
-      });
-      props.onDone(r.changed ? `Saved tag ${name}: revision ${r.revision}.` : `No change to tag ${name}.`);
+      if (!preview) {
+        const dry = await api<WriteResult>(url, { method: "PUT", body, ifMatch: props.revision, query: { dry_run: true } });
+        if (dry.changed) setPreview(dry);
+        else props.onDone(`No change to tag ${name}.`);
+      } else {
+        const r = await api<WriteResult>(url, { method: "PUT", body, ifMatch: preview.revision });
+        props.onDone(`Saved tag ${name}: revision ${r.revision}.`);
+      }
     } catch (err) {
-      props.onError(err);
+      setPreview(null);
+      if (err instanceof ApiError && !err.stale) setProblem(errorText(err)); // the form stays, with what it says
+      else props.onError(err);
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Any edit drops the preview: it no longer describes what would be saved. */
+  const edit = (set: (text: string) => void) => (text: string) => {
+    set(text);
+    setPreview(null);
+  };
+  const addMember = (path: string) => {
+    if (!members.split(/[\s,]+/).includes(path)) edit(setMembers)(`${members.trimEnd()}${members.trim() ? "\n" : ""}${path}\n`);
+    setAdding("");
   };
 
   return (
@@ -187,18 +226,23 @@ function TagForm(props: { initial?: TagRow; revision: number; onDone: (text: str
           <code className="key">{init.name}</code>
         ) : (
           <label>
-            Name <input value={name} onChange={(e) => setName(e.target.value.trim())} required autoFocus aria-label="Tag name" />
+            Name <input value={name} onChange={(e) => edit(setName)(e.target.value.trim())} required autoFocus aria-label="Tag name" />
           </label>
         )}
       </div>
       <label>
         Description
-        <input value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Description" />
+        <input value={description} onChange={(e) => edit(setDescription)(e.target.value)} aria-label="Description" />
       </label>
       <label>
         Members (node paths, one per line; a group brings every host under it)
-        <textarea value={members} onChange={(e) => setMembers(e.target.value)} rows={4} spellCheck={false} aria-label="Members" placeholder="all.commercial.prod.dc1.web" />
+        <textarea value={members} onChange={(e) => edit(setMembers)(e.target.value)} rows={4} spellCheck={false} aria-label="Members" placeholder="all.commercial.prod.dc1.web" />
       </label>
+      <label>
+        Add a member
+        <NodePicker label="Add a member" value={adding} onChange={setAdding} onPick={(n) => addMember(n.path)} placeholder="part of a name or path" />
+      </label>
+      {preview?.impact && <ImpactSummary impact={preview.impact} />}
       {problem && (
         <p className="error" role="alert">
           {problem}
@@ -206,12 +250,12 @@ function TagForm(props: { initial?: TagRow; revision: number; onDone: (text: str
       )}
       <div className="editor-foot">
         <button type="submit" disabled={busy}>
-          {busy ? "Saving…" : "Save"}
+          {busy ? "Working…" : preview ? "Confirm save" : "Save"}
         </button>
         <button type="button" className="secondary" onClick={props.onCancel}>
           Cancel
         </button>
-        <span className="muted">based on revision {props.revision}</span>
+        <span className="muted">based on revision {preview?.revision ?? props.revision}</span>
       </div>
     </form>
   );
