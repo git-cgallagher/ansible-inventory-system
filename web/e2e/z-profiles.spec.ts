@@ -17,7 +17,7 @@ test("profiles: one value change reaches every attachment, provenance, attach an
   // --- the list, then the seed's profile
   await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Profiles" }).click();
   const row = page.locator('table.profiles tr[data-name="web-baseline"]');
-  await expect(row).toContainText("1 node");
+  await expect(row).toContainText("2 nodes"); // both prod web tiers: the smoke deletes one and restores it
   await row.getByRole("link", { name: "web-baseline" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "web-baseline" })).toBeVisible();
   await expect(page.locator('table.attached tr[data-path="all.commercial.prod.dc1.web"]')).toBeVisible();
@@ -26,7 +26,7 @@ test("profiles: one value change reaches every attachment, provenance, attach an
   await page.getByRole("button", { name: "Edit nginx_worker_processes" }).click();
   await page.getByRole("textbox", { name: "Value" }).fill("8");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByTestId("impact-total")).toHaveText("This changes 2 hosts");
+  await expect(page.getByTestId("impact-total")).toHaveText("This changes 4 hosts");
   await page.getByRole("button", { name: "Confirm save" }).click();
   await expect(page.getByRole("status")).toContainText("Saved nginx_worker_processes");
   await expect(page.locator('tr[data-key="nginx_worker_processes"]')).toContainText("8");
@@ -77,6 +77,36 @@ test("profiles: one value change reaches every attachment, provenance, attach an
   await expect(detaching.getByTestId("impact-total")).toHaveText(/^This changes \d+ hosts?$/);
   await detaching.getByRole("button", { name: "Confirm detach" }).click();
   await expect(page.getByRole("status")).toContainText("Detached profile e2e-role");
+  await expect(page.getByText("No profile attached.")).toBeVisible();
+
+  // --- two profiles on a node: reorder from the node page and from the profile's, previewed
+  await page.evaluate(async () => {
+    const s = JSON.parse(sessionStorage.getItem("ais.session")!);
+    const headers = { Authorization: `Bearer ${s.token}`, "Content-Type": "application/json" };
+    const rev = (await (await fetch("/api/v1/revisions?limit=1", { headers })).json())[0].id;
+    const r = await fetch("/api/v1/profiles/e2e-second", { method: "PUT", headers: { ...headers, "If-Match": `"${rev}"` }, body: JSON.stringify({ vars: { e2e_flag: "second" } }) });
+    const next = (await r.json()).revision;
+    await fetch("/api/v1/nodes/all.commercial.lab.dc1.web/profiles", { method: "PUT", headers: { ...headers, "If-Match": `"${next}"` }, body: JSON.stringify({ profiles: ["e2e-second", "e2e-role"] }) });
+  });
+  await page.reload();
+  const order = page.getByRole("list", { name: "Attached profiles" }).getByRole("listitem");
+  await expect(order.first()).toContainText("e2e-second");
+  await expect(page.getByRole("button", { name: "Apply e2e-second earlier" })).toBeDisabled();
+  await page.getByRole("button", { name: "Apply e2e-second later" }).click();
+  await expect(page.getByLabel("Reordering to e2e-role, e2e-second", { exact: true }).getByTestId("impact-total")).toHaveText(/^This changes \d+ hosts?$/);
+  await page.getByRole("button", { name: "Confirm order" }).click();
+  await expect(order.first()).toContainText("e2e-role");
+  await page.goto("/#/profiles?name=e2e-second");
+  await page.getByRole("button", { name: "Apply earlier on all.commercial.lab.dc1.web" }).click();
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("are now e2e-second, e2e-role");
+  await page.getByRole("button", { name: "Delete profile" }).click();
+  await page.getByLabel(/^Delete e2e-second/).getByRole("button", { name: "Confirm" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Profiles" })).toBeVisible();
+  await page.goto("/#/tree?path=all.commercial.lab.dc1.web");
+  await page.reload();
+  await page.getByRole("button", { name: "Detach e2e-role" }).click();
+  await page.getByRole("button", { name: "Confirm detach" }).click();
   await expect(page.getByText("No profile attached.")).toBeVisible();
 
   // --- attach back from the node page, then delete the profile (detaching it everywhere)

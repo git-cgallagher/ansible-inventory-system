@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, currentSession, errorText, setSession, setUnauthorizedHandler } from "./api";
+import { api, currentChange, currentSession, errorText, setChange, setSession, setUnauthorizedHandler, validChange } from "./api";
 import { AppContext } from "./context";
 import { flushLook, lookFromAccount, setLookErrorHandler } from "./look";
 import { href, useRoute } from "./router";
@@ -75,6 +75,7 @@ export default function App() {
   if (!session) return <Login onLogin={signIn} />;
 
   const forget = () => {
+    setChange("");
     setSession(null);
     setSess(null);
   };
@@ -86,6 +87,7 @@ export default function App() {
     } catch {
       /* already expired: forget it locally anyway */
     }
+    setChange("");
     setSession(null);
     setSess(null);
   };
@@ -148,6 +150,7 @@ export default function App() {
           {/* The same tab on purpose: the page takes over this tab's session. */}
           <a href="/docs">API</a>
         </nav>
+        {canEdit(session.role) && <ChangeBox />}
         <span className="who">
           {session.email} <span className="muted">({session.role})</span>
           <button type="button" className="link" onClick={signOut}>
@@ -162,5 +165,25 @@ export default function App() {
       )}
       <main>{body}</main>
     </AppContext.Provider>
+  );
+}
+
+/** A change id for everything this tab writes from here on, so that several edits can be found
+ * and reverted together (Revisions page). Kept until it is cleared or the user signs out. */
+function ChangeBox() {
+  const [text, setText] = useState(currentChange);
+  const ok = validChange(text);
+  return (
+    <span className="change-box">
+      <label title="Every edit you make in this tab carries this id, so you can revert them together">
+        Change <input value={text} size={12} placeholder="SRE-1234" aria-label="Change id" aria-invalid={!ok} onChange={(e) => {
+          const next = e.target.value.trim();
+          setText(next);
+          setChange(validChange(next) ? next : "");
+        }} />
+      </label>
+      {!ok && <span role="alert">not a change id: letters, digits and . _ : + @ -</span>}
+      {ok && text && <a href={href("revisions", { change: text })}>show</a>}
+    </span>
   );
 }

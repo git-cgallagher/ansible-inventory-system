@@ -162,3 +162,24 @@ def test_node_history_survives_moves(editor, seeded):
     # key alone (issue 23): the same rows, found by key wherever the variable was set
     assert [r["after"]["value"] for r in editor.get("/api/v1/audit", params={"key": "http_port"}).json()] == [9003, 9002, 9001]
     assert editor.get("/api/v1/audit", params={"node": "all.nowhere"}).status_code == 404
+
+
+def test_a_deleted_node_is_found_by_its_path(editor, seeded):
+    """Issue #40: "what was here, and when did it go", by path; the last one there wins."""
+    path = "all.commercial.prod.dc1.cache"
+    rev = current_rev(editor)
+    for value in (1, 2):
+        rev = editor.post("/api/v1/nodes", json={"parent_path": "all.commercial.prod.dc1", "name": "cache", "vars": {"x": value}}, if_match=rev).json()["revision"]
+        rev = editor.delete(f"/api/v1/nodes/{path}", if_match=rev).json()["revision"]
+    rows = editor.get("/api/v1/audit", params={"node": path}).json()
+    assert [r["action"] for r in rows] == ["node.delete", "node.create"] and rows[0]["revision"] == rev and rows[1]["after"]["vars"] == {"x": 2}
+    assert [r["action"] for r in editor.get("/api/v1/audit", params={"node": path, "key": "x"}).json()] == ["node.delete", "node.create"]
+    # below a deleted group too; a live node at the path comes first
+    web = "all.commercial.prod.dc1.web"
+    rev = editor.put(f"/api/v1/nodes/{web}.web01/vars/y", json={"value": 1}, if_match=rev).json()["revision"]
+    rev = editor.delete(f"/api/v1/nodes/{web}", params={"recursive": True}, if_match=rev).json()["revision"]
+    assert [r["action"] for r in editor.get("/api/v1/audit", params={"node": f"{web}.web01"}).json()] == ["variable.set"]
+    editor.post("/api/v1/nodes", json={"parent_path": "all.commercial.prod.dc1", "name": "web", "kind": "group"}, if_match=rev)
+    assert [r["action"] for r in editor.get("/api/v1/audit", params={"node": web}).json()] == ["node.create"]
+    r = editor.get("/api/v1/audit", params={"node": "all.nowhere"})
+    assert r.status_code == 404 and "never did" in r.json()["detail"]

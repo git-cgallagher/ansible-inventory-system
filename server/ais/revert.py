@@ -46,7 +46,9 @@ tag names). If a later revision that is not being reverted touched any of it, th
 refused with 409 and the list, unless ``force``; reverting a set newest first means its own
 revisions never conflict with each other. ``force`` skips that check only: an inverse that
 cannot apply (the node is gone, the path is taken, a value its schema now rejects) is
-refused either way, with what blocked it.
+refused either way, with what blocked it. With ``force`` a value, a profile list or a node's
+metadata is put back where the node is **now** if it moved since (``_live_or_moved``); what
+creates, deletes or moves nodes never follows, and names the revision in the way.
 """
 
 from __future__ import annotations
@@ -376,6 +378,7 @@ class _Ctx:
     keys: set[str] = field(default_factory=set)
     deletes: dict[Any, list[tuple[int, str]]] = field(default_factory=dict)  # by reverted revision: (audit row id, path) of its deletes
     reverting: int = 0
+    force: bool = False
 
     def emit(self, action: str, target_type: str, target_id: Any, before: Any, after: Any, summary: str, keys: list[str] | None = None) -> None:
         row = audit.record(
@@ -409,8 +412,49 @@ def _blocked(ctx: _Ctx, row: AuditLog, message: str, status: int = 409) -> Rever
 def _live(ctx: _Ctx, row: AuditLog, path: str) -> Node:
     node = live_node_by_path(ctx.session, path)
     if node is None:
-        raise _blocked(ctx, row, f"{path} does not exist now")
+        raise _blocked(ctx, row, f"{path} does not exist now{_why_gone(ctx.session, row, path)}")
     return node
+
+
+def _moves_after(session: Session, row: AuditLog) -> list[AuditLog]:
+    """The moves since ``row``, oldest first; those this revert has made so far are among them."""
+    return list(session.scalars(select(AuditLog).where(AuditLog.action == "node.move", AuditLog.id > row.id).order_by(AuditLog.id)))
+
+
+def _path_now(session: Session, row: AuditLog, path: str) -> tuple[str, int | None]:
+    """Where the node ``row`` changed at ``path`` is after every later move of it or of a node
+    above it, and the revision of the last one (None: it never moved)."""
+    last = None
+    for move in _moves_after(session, row):
+        old, new = (move.before or {}).get("path"), (move.after or {}).get("path")
+        if old and new and _within(path, old):
+            path, last = new + path[len(old) :], move.revision
+    return path, last
+
+
+def _why_gone(session: Session, row: AuditLog, path: str) -> str:
+    now, moved = _path_now(session, row, path)
+    deletes = session.scalars(select(AuditLog).where(AuditLog.action == "node.delete", AuditLog.id > row.id).order_by(AuditLog.id.desc()))
+    deleted = next((d.revision for d in deletes if _within(now, (d.before or {}).get("path") or "") or _within(path, (d.before or {}).get("path") or "")), None)
+    if live_node_by_path(session, now) is not None and moved is not None:
+        return f": revision {moved} moved it to {now}. Revert that first"
+    if deleted is not None:
+        return f": revision {deleted} deleted it. Revert that first"
+    return ""
+
+
+def _live_or_moved(ctx: _Ctx, row: AuditLog, path: str) -> Node:
+    """The node a value-level inverse writes to. With ``force``, one that has moved since is
+    followed to where it is now; without, a later move is a conflict and never gets here."""
+    if ctx.force:
+        now, moved = _path_now(ctx.session, row, path)
+        node = live_node_by_path(ctx.session, now) if now != path else None
+        if node is not None:
+            note = f"{path} is {now} since revision {moved}: its values are put back there"
+            if note not in ctx.notes:
+                ctx.notes.append(note)
+            return node
+    return _live(ctx, row, path)
 
 
 def _http(ctx: _Ctx, row: AuditLog, exc: HTTPException) -> RevertError:
@@ -422,7 +466,8 @@ def _http(ctx: _Ctx, row: AuditLog, exc: HTTPException) -> RevertError:
 def _set_var(ctx: _Ctx, row: AuditLog, path: str, key: str, value: Any, absent: bool = False) -> None:
     from ais.api_write import _set_var as set_row, _var_target
 
-    node = _live(ctx, row, path)
+    node = _live_or_moved(ctx, row, path)
+    path = node.path
     current = ctx.session.scalar(
         select(NodeVariable).where(NodeVariable.node_id == node.id, NodeVariable.key == key, NodeVariable.deleted_rev.is_(None))
     )
@@ -541,12 +586,31 @@ def _set_tag(ctx: _Ctx, row: AuditLog, name: str, wanted: dict[str, Any] | None)
     ctx.emit("tag.set", "tag", name, before, out, f"set tag {name} ({len(out['members'])} members)")
 
 
+def _refuse_attached(ctx: _Ctx, row: AuditLog, name: str) -> None:
+    """Undoing a profile's creation deletes it, which an attachment made since (and not reverted
+    with it) blocks: say which revisions attached it."""
+    found = ctx.session.execute(
+        select(Node.path, ProfileAttachment.created_rev)
+        .join(Node, Node.id == ProfileAttachment.node_id)
+        .where(ProfileAttachment.profile == name, ProfileAttachment.deleted_rev.is_(None))
+        .order_by(ProfileAttachment.created_rev, Node.path)
+    ).all()
+    if not found:
+        return
+    by = sorted({rev for _path, rev in found})
+    paths = ", ".join(path for path, _rev in found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+    since = f"revision{'s' if len(by) > 1 else ''} {', '.join(map(str, by[:10]))}{' …' if len(by) > 10 else ''}"
+    raise _blocked(ctx, row, f"profile {name!r} is attached to {len(found)} node(s) since {since}: {paths}. Revert that first, or detach it there")
+
+
 def _set_profile(ctx: _Ctx, row: AuditLog, name: str, wanted: dict[str, Any] | None) -> None:
     """Converge profile ``name`` to ``wanted`` (a doc) or delete it (None)."""
     before = profile_lib.doc(ctx.session, name)
     target = None if wanted is None else {"name": name, "description": wanted.get("description"), "vars": wanted.get("vars") or {}}
     if before == target or (before is not None and target is not None and before["description"] == target["description"] and not profile_lib.changed_keys(before, target)):
         return
+    if target is None:
+        _refuse_attached(ctx, row, name)
     try:
         out = profile_lib.set_profile(ctx.session, ctx.rev, name, target, check=False)  # schema: check_live at the end
     except profile_lib.ProfileError as exc:
@@ -561,7 +625,8 @@ def _set_profile(ctx: _Ctx, row: AuditLog, name: str, wanted: dict[str, Any] | N
 
 def _set_list(ctx: _Ctx, row: AuditLog, path: str, names: list[str]) -> None:
     """Converge the node at ``path``'s profile list to ``names``."""
-    node = _live(ctx, row, path)
+    node = _live_or_moved(ctx, row, path)
+    path = node.path
     try:
         before, after = profile_lib.set_node_profiles(ctx.session, ctx.rev, node, list(names))
     except profile_lib.ProfileError as exc:
@@ -595,14 +660,14 @@ def _invert(ctx: _Ctx, row: AuditLog) -> None:
     elif act == "node.create":
         _delete_exactly(ctx, row, a["path"], None, f"revision {row.revision}")
     elif act == "node.update":
-        node = _live(ctx, row, b["path"])
+        node = _live_or_moved(ctx, row, b["path"])
         was = node_out(node)
         node.inventory_name = b.get("inventory_name")
         node.meta = copy.deepcopy(b.get("meta") or {})
         session.flush()
         now = node_out(node)
         if now != was:
-            ctx.emit("node.update", "node", node.id, was, now, f"put back inventory_name and meta of {b['path']}")
+            ctx.emit("node.update", "node", node.id, was, now, f"put back inventory_name and meta of {node.path}")
     elif act == "node.move":
         node = _live(ctx, row, a["path"])
         parent_path, _sep, name = b["path"].rpartition(PATH_SEP)
@@ -773,7 +838,7 @@ def revert(
         rev = Revision(actor=actor, source=source, message=message, change=current_change())
         session.add(rev)
         session.flush()
-    ctx = _Ctx(session=session, rev=rev, actor=actor, source=source)
+    ctx = _Ctx(session=session, rev=rev, actor=actor, source=source, force=force)
     for row in rows:
         _invert(ctx, row)
     session.flush()

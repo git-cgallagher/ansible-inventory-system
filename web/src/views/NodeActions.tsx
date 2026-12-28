@@ -213,7 +213,7 @@ export function NodeActions(props: {
                   <strong data-testid="delete-count">
                     {preview.nodes} nodes, {preview.hosts} {preview.hosts === 1 ? "host" : "hosts"}
                   </strong>
-                  ? Earlier revisions keep them, and a restore (<code>POST /api/v1/nodes/restore</code>) brings them back.
+                  ? Earlier revisions keep them, and the Audit page can restore them.
                 </p>
               )}
               {preview?.impact && <ImpactSummary impact={preview.impact} />}

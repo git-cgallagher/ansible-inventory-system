@@ -458,7 +458,7 @@ def audit_log(
     until: dt.datetime | None = None,
     limit: int = Query(50, ge=1, le=1000),
     before: RowId | None = Query(None, description="Only rows with an id below this (paging, newest first)"),
-    node: str | None = Query(None, description="A node by id or live path: its rows and its variables' rows under every id it had (moves change ids)"),
+    node: str | None = Query(None, description="A node by id or path (nothing there now: the last one that was): its rows and its variables' rows under every id it had (moves change ids)"),
     key: str | None = Query(None, description="A variable's rows (set, unset, its definition, profile changes that touched it) anywhere; with node, only on that node (its own rows, and the imports, creates, deletes and restores that wrote it there)"),
     subtree: str | None = Query(None, description="Only rows whose recorded path (after, else before) is this path or below it: the path when the row was written"),
     principal: Principal = editor,
@@ -476,9 +476,9 @@ def audit_log(
         recorded = func.coalesce(AuditLog.after["path"].as_string(), AuditLog.before["path"].as_string())
         stmt = stmt.where(or_(recorded == subtree, recorded.startswith(subtree + ".", autoescape=True)))
     if node is not None:
-        n = api_write.find_node(session, node)
+        n = api_write.find_node(session, node) or audit.last_node_at(session, node)
         if n is None:
-            raise HTTPException(404, f"node {node!r} does not exist")
+            raise HTTPException(404, f"node {node!r} does not exist and never did")
         ids = audit.node_lineage(session, n.id)
         if key is not None:
             stmt = stmt.where(or_(and_(AuditLog.target_type == "node_variable", AuditLog.target_id.in_([f"{i}/{key}" for i in ids])), audit.wrote_key(session, ids, key)))

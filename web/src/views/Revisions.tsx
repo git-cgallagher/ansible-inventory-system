@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, errorText } from "../api";
-import { Notice } from "../components";
+import { ImpactSummary, Notice } from "../components";
 import { useApp } from "../context";
 import { when } from "../hooks";
 import { href, navigate } from "../router";
@@ -200,25 +200,7 @@ function RevertPanel({ target, onDone, onCancel }: { target: Target; onDone: (r:
               </li>
             ))}
           </ul>
-          <p>
-            <strong data-testid="revert-hosts">
-              {preview.hosts_changed ?? 0} {preview.hosts_changed === 1 ? "host" : "hosts"}
-            </strong>{" "}
-            would get different variables{preview.hosts_changed ? ":" : "."}
-          </p>
-          {(preview.hosts ?? []).length > 0 && (
-            <ul className="ops" aria-label="Hosts that would change">
-              {(preview.hosts ?? []).map((h) => {
-                const keys = [...Object.keys(h.added ?? {}), ...Object.keys(h.removed ?? {}), ...Object.keys(h.changed ?? {})].sort();
-                return (
-                  <li key={h.host}>
-                    <code>{h.host}</code> {h.status}
-                    {keys.length > 0 && <span className="muted"> ({keys.join(", ")})</span>}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          {preview.impact && <ImpactSummary impact={preview.impact} />}
           {preview.notes.map((n, i) => (
             <p key={i} className="muted hint">
               {n}

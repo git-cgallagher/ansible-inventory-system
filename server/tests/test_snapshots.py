@@ -275,7 +275,8 @@ def test_random_histories_date_every_change(editor, viewer, session, seeded, see
         elif step == 3:
             r = editor.put("/api/v1/profiles/tuned", json={"vars": {"http_port": rng.randrange(3)}}, if_match=rev)
         elif step == 4:
-            r = getattr(editor, rng.choice(["put", "delete"]))(f"/api/v1/nodes/{group}/profiles/tuned", if_match=rev)
+            url = f"/api/v1/nodes/{group}/profiles/tuned"
+            r = editor.put(url, json={}, if_match=rev) if rng.random() < 0.5 else editor.delete(url, if_match=rev)
         elif step == 5:
             web = "www" if web == "web" else "web"
             r = editor.post(f"/api/v1/nodes/{group}/move", json={"name": web}, if_match=rev)
