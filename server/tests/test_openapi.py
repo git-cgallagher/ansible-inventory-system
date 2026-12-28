@@ -97,7 +97,7 @@ def test_a_patch_that_changes_nothing_makes_no_revision(editor, rev):
 def test_swagger_uses_the_built_files_and_falls_back(anon, tmp_path, monkeypatch):
     (tmp_path / "assets").mkdir()
     monkeypatch.setenv("AIS_WEB_DIR", str(tmp_path))
-    assert "cdn.jsdelivr.net" in anon.get("/docs").text
+    assert 'src="https://cdn.jsdelivr.net/' in anon.get("/docs").text
     for name in ("swagger-ui-bundle-9.9.9.js", "swagger-ui-9.9.9.css", "swagger-ui-LICENSE.txt"):
         (tmp_path / "assets" / name).write_text("x")
     page = anon.get("/docs").text
