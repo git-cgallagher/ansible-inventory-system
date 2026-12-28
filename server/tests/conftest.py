@@ -245,7 +245,7 @@ def server(engine, seeded, viewer_token, tmp_path):
 @pytest.fixture()
 def inventory_file(tmp_path, server):
     inv = tmp_path / "inventory.yml"
-    inv.write_text(f"plugin: git_cgallagher.inventory.db\nurl: {server}\n")
+    inv.write_text(f"plugin: appalachiancloud.ais.db\nurl: {server}\n")
     return inv
 
 

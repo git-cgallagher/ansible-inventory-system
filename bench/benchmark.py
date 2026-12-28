@@ -91,7 +91,7 @@ def ansible_inventory(url: str, token: str, store: str | None, mode: str = "--li
     exe = str(exe) if exe.exists() else shutil.which("ansible-inventory")
     with tempfile.TemporaryDirectory() as tmp:
         inv = pathlib.Path(tmp) / "inventory.yml"
-        inv.write_text(f"plugin: git_cgallagher.inventory.db\nurl: {url}\n")
+        inv.write_text(f"plugin: appalachiancloud.ais.db\nurl: {url}\n")
         env = dict(os.environ, AIS_TOKEN=token, ANSIBLE_COLLECTIONS_PATH=str(ROOT / "collection"), ANSIBLE_INVENTORY_UNPARSED_FAILED="1")
         env["AIS_ETAG_STORE"] = store or ""
         t0 = time.perf_counter()

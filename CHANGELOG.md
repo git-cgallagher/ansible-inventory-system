@@ -69,6 +69,11 @@
   Consolidate and themes), taken on the example tree.
 
 ### Changed
+- **The collection is now `appalachiancloud.ais`** (was `git_cgallagher.inventory`). Replace the old
+  name in playbooks, in inventory files (`plugin: appalachiancloud.ais.db`), in `module_defaults`
+  (`group/appalachiancloud.ais.inventory`) and in `enable_plugins`. Or change nothing and install the
+  new `git_cgallagher.inventory` as well: it holds no code and redirects every old name. Releases
+  attach both tarballs. The server, the `ais` command and the `AIS_*` variables keep their names.
 - **Operation ids in `/openapi.json` are short** (`set_node_variable` instead of
   `put_var_api_v1_nodes__node_id__vars__key__put`). Regenerate a client made from the old document.
 - A node reference in a URL that is neither an id nor a live path answers 404, not 422.

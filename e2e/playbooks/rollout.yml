@@ -4,37 +4,37 @@
   hosts: localhost
   gather_facts: false
   module_defaults: &ais
-    group/git_cgallagher.inventory.inventory:
+    group/appalachiancloud.ais.inventory:
       url: "{{ lookup('ansible.builtin.env', 'AIS_URL') }}"
       token: "{{ lookup('ansible.builtin.env', 'AIS_TOKEN') }}"
       change: "{{ change }}"
   tasks:
     - name: Declare the ports
-      git_cgallagher.inventory.variable_definition:
+      appalachiancloud.ais.variable_definition:
         name: cache_ports
         merge_strategy: append
         json_schema: {type: array, items: {type: integer}}
     - name: Cache profile
-      git_cgallagher.inventory.profile:
+      appalachiancloud.ais.profile:
         name: cache-tuning
         vars: {cache_ports: [6379], maxmemory: 1gb}
     - name: Cache group
-      git_cgallagher.inventory.node:
+      appalachiancloud.ais.node:
         path: all.commercial.prod.dc1.cache
         vars: {cache_ports: [6380], tls: true}
     - name: Attach the profile
-      git_cgallagher.inventory.profile:
+      appalachiancloud.ais.profile:
         name: cache-tuning
         attach: [all.commercial.prod.dc1.cache]
     - name: Cache hosts
-      git_cgallagher.inventory.host:
+      appalachiancloud.ais.host:
         name: "{{ item }}"
         parent_path: all.commercial.prod.dc1.cache
         ansible_host: 127.0.0.1
         vars: {ansible_connection: local, ansible_python_interpreter: "{{ ansible_playbook_python }}"}
       loop: [cache01, cache02]
     - name: Canary tag
-      git_cgallagher.inventory.tag:
+      appalachiancloud.ais.tag:
         name: cache_canary
         paths: [all.commercial.prod.dc1.cache.cache01]
     - name: Use the new inventory
@@ -61,7 +61,7 @@
             that: not (fail | bool)
       rescue:
         - name: Undo the change
-          git_cgallagher.inventory.revert:
+          appalachiancloud.ais.revert:
             url: "{{ lookup('ansible.builtin.env', 'AIS_URL') }}"
             token: "{{ lookup('ansible.builtin.env', 'AIS_TOKEN') }}"
             revert_change: "{{ change }}"

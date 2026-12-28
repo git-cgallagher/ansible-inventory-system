@@ -5,7 +5,7 @@
   gather_facts: false
   tasks:
     - name: Record
-      git_cgallagher.inventory.variable:
+      appalachiancloud.ais.variable:
         url: "{{ lookup('ansible.builtin.env', 'AIS_URL') }}"
         token: "{{ lookup('ansible.builtin.env', 'AIS_TOKEN') }}"
         path: "{{ paths[inventory_hostname] }}"

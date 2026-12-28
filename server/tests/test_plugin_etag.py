@@ -10,7 +10,7 @@ import httpx
 
 from tests.conftest import COLLECTION_PATH, current_rev
 
-PLUGIN = COLLECTION_PATH / "ansible_collections" / "git_cgallagher" / "inventory" / "plugins" / "inventory" / "db.py"
+PLUGIN = COLLECTION_PATH / "ansible_collections" / "appalachiancloud" / "ais" / "plugins" / "inventory" / "db.py"
 
 
 def _plugin_module():
@@ -109,7 +109,7 @@ def test_inventory_cache_hit_warns(server, tmp_path):
 
     inv = tmp_path / "ais.yml"
     cache_opts = f"cache: true\ncache_plugin: jsonfile\ncache_connection: {tmp_path / 'invcache'}\n"
-    inv.write_text(f"plugin: git_cgallagher.inventory.db\nurl: {server}\n{cache_opts}")
+    inv.write_text(f"plugin: appalachiancloud.ais.db\nurl: {server}\n{cache_opts}")
     env = dict(os.environ, ANSIBLE_COLLECTIONS_PATH=str(COLLECTION_PATH), ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED="1")
 
     def run(*args):
@@ -119,7 +119,7 @@ def test_inventory_cache_hit_warns(server, tmp_path):
     assert first.returncode == 0, first.stderr
     assert "inventory cache" not in " ".join(first.stderr.split())
     # point the file at a port nothing listens on: the cached copy is still served, with a warning
-    inv.write_text(f"plugin: git_cgallagher.inventory.db\nurl: http://127.0.0.1:1\n{cache_opts}")
+    inv.write_text(f"plugin: appalachiancloud.ais.db\nurl: http://127.0.0.1:1\n{cache_opts}")
     second = run()
     assert second.returncode == 0, second.stderr
     assert json.loads(second.stdout)["_meta"]["hostvars"].keys() == json.loads(first.stdout)["_meta"]["hostvars"].keys()

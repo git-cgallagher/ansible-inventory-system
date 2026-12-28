@@ -99,10 +99,13 @@ jobs:
       - name: Install the server (brings ansible-core and ansible-test)
         run: python -m pip install -e './server[test]'
       - name: ansible-test sanity
+        working-directory: collection/ansible_collections/appalachiancloud/ais
+        run: ansible-test sanity --requirements --python 3.12 --color no
+      - name: ansible-test sanity (the collection's old name, redirects only)
         working-directory: collection/ansible_collections/git_cgallagher/inventory
         run: ansible-test sanity --requirements --python 3.12 --color no
       - name: ansible-test units (module logic against a fake server, no API needed)
-        working-directory: collection/ansible_collections/git_cgallagher/inventory
+        working-directory: collection/ansible_collections/appalachiancloud/ais
         run: ansible-test units --requirements --python 3.12 --color no
       - name: Serve the seed tree and mint an editor token for the modules
         working-directory: examples
@@ -114,12 +117,12 @@ jobs:
           AIS_TOKEN="$(ais token create --user it@example.com --name integration)"
           test "$(printf %s "$AIS_TOKEN" | wc -c)" -gt 20
           printf 'ais_url: http://127.0.0.1:8000\nais_token: %s\n' "$AIS_TOKEN" \
-            > ../collection/ansible_collections/git_cgallagher/inventory/tests/integration/integration_config.yml
+            > ../collection/ansible_collections/appalachiancloud/ais/tests/integration/integration_config.yml
           ais serve --port 8000 & echo $! > /tmp/ais-collection.pid
           for i in $(seq 1 40); do curl -sf http://127.0.0.1:8000/healthz >/dev/null && break; sleep 0.5; done
           curl -sf http://127.0.0.1:8000/healthz
       - name: ansible-test integration (every module - check, real, repeat, failure)
-        working-directory: collection/ansible_collections/git_cgallagher/inventory
+        working-directory: collection/ansible_collections/appalachiancloud/ais
         run: ansible-test integration --requirements --python 3.12 --color no
       - name: Stop the server
         if: always()

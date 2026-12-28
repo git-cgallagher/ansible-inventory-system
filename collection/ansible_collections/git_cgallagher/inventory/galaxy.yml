@@ -5,15 +5,10 @@ readme: README.md
 authors:
   - Chris Gallagher
   - Appalachian Cloud Engineering
-description: Inventory plugin and modules for the Ansible Inventory System (database-backed strict-tree inventory).
+description: Redirects the old name git_cgallagher.inventory to appalachiancloud.ais. Install that collection too.
 license:
   - MIT
 tags:
   - inventory
   - infrastructure
 repository: https://github.com/git-cgallagher/ansible-inventory-system
-build_ignore:
-  - tests/output
-  # local ansible-test files: the config holds a real token, the inventory is generated
-  - tests/integration/integration_config.yml
-  - tests/integration/inventory

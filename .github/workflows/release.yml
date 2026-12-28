@@ -1,6 +1,6 @@
 name: release
 
-# Publishes the collection (collection/ansible_collections/git_cgallagher/inventory) as a
+# Publishes the collection (collection/ansible_collections/appalachiancloud/ais) as a
 # GitHub release. It is never published to Ansible Galaxy (owner decision, 2026-11-01).
 #
 # Runs after every green CI run on main (a merge) and on demand. Whatever the trigger, the gate
@@ -81,7 +81,9 @@ jobs:
     permissions:
       contents: write  # the GitHub release and, for a new version, its tag
     env:
-      COLLECTION: collection/ansible_collections/git_cgallagher/inventory
+      COLLECTION: collection/ansible_collections/appalachiancloud/ais
+      # The collection's old name: redirects only, released at the same version.
+      OLD_NAME: collection/ansible_collections/git_cgallagher/inventory
     steps:
       # Exactly the commit the gate passed. In a workflow_run job GITHUB_SHA is
       # main's latest commit, not always the CI run's, so nothing falls back to it.
@@ -115,10 +117,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python -c "import yaml; print(yaml.safe_load(open('${COLLECTION}/galaxy.yml'))['version'])")
+          old=$(python -c "import yaml; print(yaml.safe_load(open('${OLD_NAME}/galaxy.yml'))['version'])")
+          if [ "$old" != "$version" ]; then
+            echo "::error::${OLD_NAME}/galaxy.yml says ${old}, but ${COLLECTION}/galaxy.yml says ${version}; nothing published"
+            exit 1
+          fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           if gh release view "v${version}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "Release v${version} exists; nothing to do."
-            if ! git diff --quiet "v${version}" HEAD -- "${COLLECTION}"; then
+            if ! git diff --quiet "v${version}" HEAD -- "${COLLECTION}" "${OLD_NAME}"; then
               echo "::notice::The collection changed since v${version}; bump version in galaxy.yml to release it."
             fi
             echo "action=none" >> "$GITHUB_OUTPUT"
@@ -131,10 +138,9 @@ jobs:
             echo "action=new" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build the collection
+      - name: Build the collection and its old name
         if: steps.plan.outputs.action == 'new'
-        working-directory: ${{ env.COLLECTION }}
-        run: ansible-galaxy collection build --output-path "${RUNNER_TEMP}/dist"
+        run: ansible-galaxy collection build "${COLLECTION}" "${OLD_NAME}" --output-path "${RUNNER_TEMP}/dist"
 
       - name: Create the GitHub release
         if: steps.plan.outputs.action == 'new'
@@ -149,4 +155,4 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --target "${SHA}" \
             --title "v${VERSION}" \
-            --notes "Collection git_cgallagher.inventory ${VERSION} (not on Ansible Galaxy). Install the attached tarball with \`ansible-galaxy collection install <url of the .tar.gz>\`. Server and UI at the same tag. See CHANGELOG.md."
+            --notes "Collection appalachiancloud.ais ${VERSION} (not on Ansible Galaxy). Install the attached appalachiancloud-ais tarball with \`ansible-galaxy collection install <url of the .tar.gz>\`. The git_cgallagher-inventory tarball only redirects the old name; install it as well if your playbooks still use that. Server and UI at the same tag. See CHANGELOG.md."

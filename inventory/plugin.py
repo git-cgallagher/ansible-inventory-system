@@ -4,7 +4,7 @@
 """Executable inventory script for the Ansible Inventory System: ansible -i plugin.py ...
 
 It gives Ansible the same groups, hosts and variables as the collection's inventory plugin
-(git_cgallagher.inventory.db), from the same export API. It is one file that needs only
+(appalachiancloud.ais.db), from the same export API. It is one file that needs only
 Python 3.8+: no collection, and no Ansible in the interpreter that runs it. It must be
 executable (chmod +x plugin.py) and may have any name.
 

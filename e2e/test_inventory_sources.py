@@ -136,7 +136,7 @@ def test_a_broken_source_stops_the_play(controller, server, tmp_path, source):
     assert not out.tasks and "rejected the token (401)" in " ".join(out.stderr.split())
 
     controller.url = f"http://127.0.0.1:{free_port()}"
-    controller.db.write_text(f"plugin: git_cgallagher.inventory.db\nurl: {controller.url}\n")
+    controller.db.write_text(f"plugin: appalachiancloud.ais.db\nurl: {controller.url}\n")
     out = controller.play("facts_seen", source=source, ok=False, out=str(tmp_path), keys=["ntp_server"])
     assert not out.tasks and "failed to fetch" in " ".join(out.stderr.split())
 

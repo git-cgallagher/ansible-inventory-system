@@ -185,7 +185,7 @@ def _how_to_declare(keys: list[str]) -> str:
     name = keys[0] if len(keys) == 1 else "<name>"
     return (
         f"To add a new key, declare it first: PUT /api/v1/variables/{name}, the "
-        "git_cgallagher.inventory.variable_definition module, a 'variables:' entry in the import, "
+        "appalachiancloud.ais.variable_definition module, a 'variables:' entry in the import, "
         "or the UI's Variables page"
     )
 
