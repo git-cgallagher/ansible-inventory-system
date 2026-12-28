@@ -92,3 +92,7 @@ ansible-test sanity --requirements --python 3.14
 cp tests/integration/integration_config.yml.template tests/integration/integration_config.yml   # url + editor token of a server holding examples/seed.yml
 ansible-test integration --python 3.14            # one target per module: check, real, repeat, failure
 ```
+
+## Author
+
+Created and maintained by **Appalachian Cloud Engineering (ACE)**.
