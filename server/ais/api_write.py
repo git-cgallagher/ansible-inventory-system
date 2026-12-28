@@ -67,7 +67,7 @@ NodeRef = Annotated[str, Path(description="A node's path, such as all.commercial
 
 def node_id_of(ref: str) -> int | None:
     """The id in a ``NodeRef``, or None when it is a path (paths start with ``all``)."""
-    return int(ref) if ref.isascii() and ref.isdigit() and len(ref) <= 19 else None  # 19 digits: MAX_ID
+    return int(ref) if ref.isascii() and ref.isdigit() and len(ref) <= 10 else None  # 10 digits: MAX_ID
 
 
 def find_node(session: Session, ref: str) -> Node | None:

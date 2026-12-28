@@ -491,8 +491,8 @@ def snapshot_status(principal: Principal = viewer, session: Session = DbSession)
 @app.get("/api/v1/diff", **op("diff_host", "What changed for a host between two revisions", "History", m.HostDiff))
 def diff_(
     host: str,
-    from_: int = Query(alias="from", le=MAX_ID),
-    to: int = Query(le=MAX_ID),
+    from_: int = Query(alias="from", ge=0, le=MAX_ID),
+    to: int = Query(ge=0, le=MAX_ID),
     principal: Principal = viewer,
     session: Session = DbSession,
 ) -> dict[str, Any]:

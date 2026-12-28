@@ -55,7 +55,7 @@ def test_nodes_are_named_by_path_or_id(editor, rev):
     assert editor.delete("/api/v1/nodes/all.commercial.live", params={"recursive": True}, if_match=rev()).json()["deleted"][0] == "all.commercial.live"
 
 
-@pytest.mark.parametrize("ref", [MAX_ID, MAX_ID + 1, 10**18, 10**30, "0", "²", "all.nowhere"])
+@pytest.mark.parametrize("ref", [MAX_ID, MAX_ID + 1, 2**63 - 1, 10**30, "0", "²", "all.nowhere"])
 def test_a_node_that_cannot_exist_is_a_404(editor, rev, ref):
     assert editor.get(f"/api/v1/nodes/{ref}").status_code == 404
     assert editor.get(f"/api/v1/nodes/{ref}/map").status_code == 404
@@ -63,8 +63,8 @@ def test_a_node_that_cannot_exist_is_a_404(editor, rev, ref):
     assert editor.delete(f"/api/v1/nodes/{ref}", if_match=rev()).status_code == 404
 
 
-def test_a_revision_beyond_the_database_is_refused(admin, seeded):
-    big = MAX_ID + 1
+@pytest.mark.parametrize("big", [MAX_ID + 1, -(10**30)])
+def test_a_revision_beyond_the_database_is_refused(admin, seeded, big):
     for path in ("export", "tree", "nodes", "vars?key=x", "profiles/web-baseline", "audit"):
         assert admin.get(f"/api/v1/{path}", params={"revision": big} if "?" not in path else None).status_code in (200, 422), path
         assert admin.get(f"/api/v1/{path}{'&' if '?' in path else '?'}revision={big}").status_code == 422, path
@@ -75,7 +75,7 @@ def test_a_revision_beyond_the_database_is_refused(admin, seeded):
     assert admin.delete(f"/api/v1/tokens/{big}").status_code == 422
     assert admin.patch(f"/api/v1/users/{big}", json={}).status_code == 422
     assert admin.get(f"/api/v1/revisions?before={big}").status_code == 422
-    assert admin.put(f"/api/v1/nodes/{PROD}/vars/x", json={"value": 1}, if_match=big).status_code == 409
+    assert admin.put(f"/api/v1/nodes/{PROD}/vars/x", json={"value": 1}, if_match=MAX_ID + 1).status_code == 409
 
 
 def test_a_patch_that_changes_nothing_makes_no_revision(editor, rev):

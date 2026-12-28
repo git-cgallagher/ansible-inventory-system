@@ -19,10 +19,10 @@ from pydantic import BaseModel, Field
 
 from ais.models import MergeStrategy, NodeKind, Role
 
-# The largest id both databases can compare with; anything beyond is refused with a 422 instead
-# of failing inside the database driver.
-MAX_ID = 2**63 - 1
-RowId = Annotated[int, Field(le=MAX_ID)]
+# The largest node or revision id (PostgreSQL's integer). Anything outside is refused with a 422
+# instead of failing inside the database.
+MAX_ID = 2**31 - 1
+RowId = Annotated[int, Field(ge=0, le=MAX_ID)]
 
 Vars = dict[str, Any]
 

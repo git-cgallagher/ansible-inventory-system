@@ -125,7 +125,8 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   added by `openapi.build`, not per route.
 - **A node in a URL is a `NodeRef`** (`{ref}`: path or id, `api_write.get_live_node`/`find_node`), never
   an `int`. Any other id or revision a client sends is a `RowId` (or `le=MAX_ID` where the parameter
-  has a non-union `Query()` default, which drops `RowId`'s limit): beyond 64 bits SQLite's driver raises.
+  has a non-union `Query()` default, which drops `RowId`'s limit): beyond 32 bits PostgreSQL raises (its
+  id columns are `integer`), which no SQLite run shows.
 - **Every `/api/v1` route needs a principal** (`Depends(require(Role.x))`); reads = viewer,
   writes = editor, users = admin, **audit = editor** (viewers must not see who changed what, or
   the failed-login e-mails). `/healthz` is the only open route with data (`/docs`, `/openapi.json` and the UI's files hold none). There is deliberately no
