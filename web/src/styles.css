@@ -73,7 +73,7 @@ label { display: flex; flex-direction: column; gap: 0.25rem; }
 .topbar {
   display: flex;
   align-items: center;
-  gap: 1.5rem;
+  gap: 1rem;
   padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--line);
   background: var(--bar, var(--bg-soft));
@@ -82,7 +82,7 @@ label { display: flex; flex-direction: column; gap: 0.25rem; }
 }
 .brand { font-weight: 600; color: inherit; text-decoration: none; }
 .topbar nav { display: flex; gap: 0.25rem; flex-wrap: wrap; }
-.topbar nav a { padding: 0.25rem 0.6rem; border-radius: 6px; text-decoration: none; color: inherit; }
+.topbar nav a { padding: 0.25rem 0.5rem; border-radius: 6px; text-decoration: none; color: inherit; }
 .topbar nav a[aria-current="page"] { background: var(--bar-sel, var(--sel)); color: var(--bar-sel-fg, var(--accent)); font-weight: 600; }
 .topbar .muted { color: var(--bar-fg, var(--muted)); }
 .topbar button.link { color: var(--bar-fg, var(--accent)); }
