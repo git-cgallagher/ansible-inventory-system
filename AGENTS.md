@@ -200,6 +200,12 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
   `load_snapshot(keys=)` holds only those keys: never export or `check_export` such a snapshot.
   `value=` is JSON with its type (`550.90` ≠ `"550.90"`; non-JSON text = a plain string); nodes
   match their own value, hosts the whole resolved value. Read-only: no revision, no audit row.
+  **People get "contains", programs get exact**: the UI's Search and `ais vars` find parts of names and
+  values, ignoring case, unless "Exact match" / `--exact`; `/vars`, `/vars/hosts` and `variable_info`
+  keep `match=exact` as the default, because released modules and scripts send no `match`. A part of a name
+  goes through `find_keys` (`GET /vars/find`) first, then on with one exact name: the variable of that
+  name, else the only one found, else the list. Its `nodes` must equal `where_set`'s `total`
+  (`test_find_counts_what_where_set_lists`).
 - **Every write that stores values reviews its undeclared keys** (`ais.keycheck.review` over
   the rows with `created_rev` = the write's revision, after `check_export`, through
   `api_write.review_keys` in the routes): `PUT …/vars/{key}`, `POST /nodes`, `POST /import` (dry
@@ -616,7 +622,7 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `Profiles` (`#/profiles[?name=]`: list, values with `VarEditor` (`url` prop), attach through
   `NodePicker`, detach, delete; every write previewed), `NodeDetail`'s `NodeProfiles` (attach
   from the profile list, detach; previewed), `SourceLink`/`SourceLabel` (`profile:x @ path`),
-  `Search` (`#/search?key=&value=&subtree=&revision=`: where set + host values; the value box is YAML, sent as JSON; reached from the find box above the tree, "where set" on the Variables and node pages),
+  `Search` (`#/search?key=&value=&subtree=&revision=&exact=`: the names found, or where set + host values; with `exact=1` the value box is YAML, sent as JSON; reached from the find box above the tree, "where set" on the Variables and node pages),
   `Variables` (definitions: strategy, description, JSON Schema), `Tags`, `Tokens`), `src/styles.css` (tokens, dark via
   `prefers-color-scheme`). `vite.config.ts` sets `outDir: ../server/ais/static`.
   `e2e/smoke.spec.ts` + `e2e/pickers.spec.ts` (read-only, runs first: the smoke counts

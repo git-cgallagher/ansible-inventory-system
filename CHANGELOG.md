@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+- **Variable search finds parts of names and values.** The web UI's Search page, the find box above
+  the tree and `ais vars` now match any part of a variable's name, and of its value, ignoring case.
+  A name that several variables contain lists them, with how many nodes set each and their most
+  common values; the variable of exactly that name, or the only match, is shown at once. **Scripts that
+  call `ais vars` with `--value`, or that rely on an unknown name finding nothing, should add the
+  new `--exact`** (the page has "Exact match"). In the API this is the new
+  `GET /api/v1/vars/find?q=` and `match=contains` on `/vars` and `/vars/hosts`; without them, and in
+  the `variable_info` module, the search is exact as before. No migration.
+
 ### Added
 - **Server health: `GET /api/v1/system/health`** (admin). Uptime, CPU and memory of the API process,
   the database's version, uptime and size on disk with its largest tables, free disk space on

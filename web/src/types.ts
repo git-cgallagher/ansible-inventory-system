@@ -203,6 +203,22 @@ interface VarSearchHead {
   offset: number;
 }
 
+/** `GET /vars/find`: a variable whose name contains the text searched for. */
+export interface FoundVar {
+  key: string;
+  strategy: Strategy;
+  declared: boolean;
+  nodes: number;
+  values: unknown[]; // the most common ones, of `values_total`
+  values_total: number;
+}
+
+export interface FoundVars {
+  revision: number;
+  total: number;
+  keys: FoundVar[];
+}
+
 export interface SettingNode {
   id: number;
   path: string;

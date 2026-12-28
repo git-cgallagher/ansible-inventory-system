@@ -129,6 +129,8 @@ the same generated tree in a PostgreSQL 16 container, medians of 5 from `bench/b
 |---|---:|---|
 | where is `app_port` set, whole tree (`GET /vars`) | 0.02 | 1,440 nodes |
 | where is `ansible_host` set, whole tree (first page of 10) | 0.95 | 100,000 nodes: a key set on every host |
+| variables with `port` in the name (`GET /vars/find`) | 0.10 | measured in process, once, on another machine (2026-12-28) |
+| variables with `a` in the name, a value containing `10.0.4` | 0.57 | the same; reads all 100,000 `ansible_host` values |
 | hosts with `app_port`, whole tree (`GET /vars/hosts`, first page) | 1.29 | 100,000 hosts, 5 distinct values |
 | hosts with `app_port=9003`, whole tree | 1.40 | 19,999 hosts match |
 | hosts with `app_port`, `all.b0.prod.dc0` | 0.03 | 1,680 hosts |
