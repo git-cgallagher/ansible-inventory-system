@@ -217,6 +217,7 @@ def host_values(
     *,
     subtree: str | None = None,
     wanted: Wanted = NO_VALUE,
+    missing: bool = False,
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -228,7 +229,10 @@ def host_values(
     strategy, ``sources`` (every contributing node, root first). Counts cover the whole scope,
     not the page: ``total`` (matching), ``with_key``, ``without_key``; ``values`` is the
     distribution of resolved values among the hosts that have the key (the ``MAX_VALUES``
-    most common, ``values_truncated`` when there were more)."""
+    most common, ``values_truncated`` when there were more).
+
+    ``missing`` lists the hosts that do not have the key instead (``host`` and ``path`` only);
+    the counts and ``values`` stay the same."""
     rev = revision if revision is not None else current_revision(session)
     if subtree:
         _scope_root(session, subtree, rev)
@@ -246,11 +250,13 @@ def host_values(
         contributors = [anc for anc in snap.chain(node) if snap.sets(anc.id, key)]
         if not contributors:
             without_key += 1
+            if missing:
+                items.append({"host": node.name, "path": node.path})
             continue
         with_key += 1
         value = _emitted(snap, contributors[-1])[key]  # shared cache: read-only from here on
         counts[canonical(value)] += 1
-        if not wanted.matches(value):
+        if missing or not wanted.matches(value):
             continue
         item: dict[str, Any] = {"host": node.name, "path": node.path, "value": value, "from": contributors[-1].path}
         top = [name for name, values in snap.layers(contributors[-1].id) if key in values][-1]

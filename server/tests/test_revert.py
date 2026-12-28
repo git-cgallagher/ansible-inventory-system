@@ -285,7 +285,7 @@ def test_revert_of_a_restore_and_history_across_reverts(editor, session, built):
     back = r.json()["revision"]
     assert _revert(editor, back, back).status_code == 201
     actions = [row["action"] for row in editor.get("/api/v1/audit", params={"node": POD, "key": "owner"}).json()]
-    assert actions == ["variable.set"]
+    assert actions == ["node.restore", "node.delete", "node.restore", "node.delete", "variable.set"]  # each took owner away or back
     node_actions = [row["action"] for row in editor.get("/api/v1/audit", params={"node": EAST}).json()]
     assert node_actions[:3] == ["node.restore", "node.delete", "node.restore"]
 

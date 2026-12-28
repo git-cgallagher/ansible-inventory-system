@@ -28,6 +28,7 @@ or a dedicated ``ais snapshots run`` job).
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import hashlib
 import json
@@ -38,16 +39,19 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from ais.models import HostSnapshot, NodeKind, Revision, SnapshotPass
+from ais.models import PATH_SEP, AuditLog, HostSnapshot, Node, NodeKind, NodeVariable, ProfileAttachment, ProfileVariable, Revision, SnapshotPass
 from ais.resolver import current_revision, host_path, load_chain, load_snapshot, resolve, resolved_vars
 
 log = logging.getLogger("ais.snapshots")
 
 # PostgreSQL allows 65,535 bind parameters per statement; chunk inserts well below that.
 _CHUNK = 1000
+
+# ``GET /hosts/{name}/snapshots`` resolves the host at most this often to date its changes.
+MAX_RESOLVED = 200
 
 # Present in every resolved set and different at every revision by construction.
 _IGNORED_KEYS = {"inventory_revision"}
@@ -196,9 +200,112 @@ class SnapshotView:
 
 
 def list_snapshots(session: Session, host: str) -> list[dict[str, Any]]:
-    """The revisions where ``host``'s resolved vars were stored, i.e. changed."""
-    rows = session.scalars(select(HostSnapshot).where(HostSnapshot.host_name == host).order_by(HostSnapshot.revision)).all()
-    return [{"revision": r.revision, "resolved_hash": r.resolved_hash, "created_at": r.created_at} for r in rows]
+    """The stored states of ``host``, oldest first. ``revision`` is where the pass stored one;
+    ``changed_revision`` is the write that made it (issue #48): a pass takes the newest revision,
+    so a change in a burst of writes is stored at the burst's end. None when that cannot be told
+    (``_who_changed``); the change is then after ``changed_after`` and at or before ``revision``.
+    ``absent`` lists the spans in which the host did not exist, under the state they follow."""
+    stmt = select(HostSnapshot.revision, HostSnapshot.resolved_hash, HostSnapshot.created_at)
+    rows = session.execute(stmt.where(HostSnapshot.host_name == host).order_by(HostSnapshot.revision)).all()
+    if not rows:
+        return []
+    passes = list(session.scalars(select(SnapshotPass.revision).order_by(SnapshotPass.revision)))
+    revisions = list(session.scalars(select(Revision.id).where(Revision.id <= rows[-1].revision).order_by(Revision.id)))
+    gone = _absences(session, host)
+    out: list[dict[str, Any]] = []
+    budget = _Budget(MAX_RESOLVED)
+    for i in range(len(rows) - 1, -1, -1):  # newest first: the budget goes to what is asked about most
+        row = rows[i]
+        earlier = bisect.bisect_left(passes, row.revision)
+        before = max(passes[earlier - 1] if earlier else 0, rows[i - 1].revision if i else 0)
+        if bisect.bisect_left(revisions, row.revision) == bisect.bisect_right(revisions, before):
+            changed: int | None = row.revision  # no revision in between
+        else:
+            changed = _who_changed(session, host, before, row.revision, row.resolved_hash, budget)
+        until = rows[i + 1].revision if i + 1 < len(rows) else None
+        out.append(
+            {
+                "revision": row.revision,
+                "changed_revision": changed,
+                "changed_after": before or None,
+                "resolved_hash": row.resolved_hash,
+                "created_at": row.created_at,
+                "absent": [s for s in gone if s["from"] > row.revision and (until is None or s["from"] <= until)],
+            }
+        )
+    return out[::-1]
+
+
+def _absences(session: Session, host: str) -> list[dict[str, Any]]:
+    """``[{from, to}]``: from the revision that deleted ``host`` to the one that brought it back
+    (None: it is still gone). A move closes and reopens the row in one revision: no gap."""
+    stmt = select(Node.created_rev, Node.deleted_rev).where(Node.kind == NodeKind.host, Node.name == host).order_by(Node.created_rev)
+    rows = session.execute(stmt).all()
+    out = []
+    for i, (_created, deleted) in enumerate(rows):
+        back = rows[i + 1].created_rev if i + 1 < len(rows) else None
+        if deleted is not None and back != deleted:
+            out.append({"from": deleted, "to": back})
+    return out
+
+
+@dataclass
+class _Budget:
+    left: int
+
+
+def _who_changed(session: Session, host: str, before: int, stored: int, digest: str, budget: _Budget) -> int | None:
+    """The revision in ``(before, stored]`` since which ``host`` has resolved to ``digest``.
+
+    Only revisions that touched the host's chain can have changed it; the host is resolved at
+    those, newest first, until the state differs. None when it cannot be known: a declaration
+    changed in the span or since (declarations are not temporal, so an old state resolves
+    under today's), or the budget is spent."""
+    in_span = (AuditLog.revision > before, AuditLog.revision <= stored)
+    if session.scalar(select(AuditLog.id).where(*in_span, AuditLog.target_type == "variable_definition").limit(1)) is not None:
+        return None
+    imports = session.scalars(select(AuditLog.after).where(*in_span, AuditLog.action == "import"))
+    if any((after or {}).get("definitions") for after in imports):
+        return None
+    candidates = _touching(session, host, before, stored)
+    changed = None
+    for rev in reversed(candidates):
+        if budget.left <= 0:
+            return None
+        budget.left -= 1
+        if _digest_at(session, host, rev) != digest:
+            return changed
+        changed = rev
+    # Every candidate already had it, so the state before the span must differ from it.
+    return changed if before == 0 or _digest_at(session, host, before) != digest else None
+
+
+def _digest_at(session: Session, host: str, revision: int) -> str | None:
+    try:
+        snap = load_chain(session, revision, host=host)
+    except KeyError:
+        return None  # it did not exist
+    return resolved_hash(resolved_vars(snap, snap.host(host)))
+
+
+def _touching(session: Session, host: str, before: int, stored: int) -> list[int]:
+    """The revisions in ``(before, stored]`` that opened or closed a node, a value, a profile
+    attachment or an attached profile's value on the chain (or chains, if it moved) of ``host``."""
+
+    def of(model, *where) -> set[int]:
+        rows = session.execute(select(model.created_rev, model.deleted_rev).where(*where, or_(model.deleted_rev.is_(None), model.deleted_rev > before), model.created_rev <= stored))
+        return {r for row in rows for r in row if r is not None and before < r <= stored}
+
+    lived = (Node.created_rev <= stored, or_(Node.deleted_rev.is_(None), Node.deleted_rev > before))
+    paths: set[str] = set()
+    for path in session.scalars(select(Node.path).where(Node.kind == NodeKind.host, Node.name == host, *lived)):
+        parts = path.split(PATH_SEP)
+        paths |= {PATH_SEP.join(parts[: i + 1]) for i in range(len(parts))}
+    ids = list(session.scalars(select(Node.id).where(Node.path.in_(paths), *lived)))
+    profiles = list(session.scalars(select(ProfileAttachment.profile).where(ProfileAttachment.node_id.in_(ids)).distinct()))
+    found = of(Node, Node.id.in_(ids)) | of(NodeVariable, NodeVariable.node_id.in_(ids))
+    found |= of(ProfileAttachment, ProfileAttachment.node_id.in_(ids)) | of(ProfileVariable, ProfileVariable.profile.in_(profiles))
+    return sorted(found)
 
 
 def get_snapshot(session: Session, host: str, revision: int) -> SnapshotView | None:

@@ -28,10 +28,10 @@ import uuid
 from typing import Any
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from ais.models import AuditKey, AuditLog
+from ais.models import PATH_SEP, AuditKey, AuditLog, Node, NodeVariable, ProfileVariable
 
 request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("ais_request_id", default=None)
 source_var: contextvars.ContextVar[str] = contextvars.ContextVar("ais_source", default="api")
@@ -149,8 +149,10 @@ def record(
     """Add an audit row to ``session`` (flushed, not committed). An inventory write's row
     (``revision`` set) carries the request's change id; auth events carry none. A variable's
     row (``node_variable``, ``variable_definition``) also gets ``key``, for ``GET /audit?key=``;
-    a row that changed several variables (``profile.*``) lists them in ``keys`` instead, one
-    ``audit_key`` row each."""
+    a row that changed several variables lists them as ``audit_key`` rows instead: a
+    ``profile.*`` row those in ``keys``, a row in ``MULTI_KEY`` those ``written_keys`` finds."""
+    if keys is None and revision is not None and action in MULTI_KEY:
+        keys = written_keys(session, action, revision, (after or before or {}).get("path"), (after or {}).get("definitions"))
     row = AuditLog(
         actor=actor,
         action=action,
@@ -171,6 +173,32 @@ def record(
     if keys:
         session.flush()
     return row
+
+
+# Actions that write many node variables under one row. A move is left out on purpose: it
+# re-creates every value of its subtree and changes none.
+MULTI_KEY = ("import", "node.create", "node.delete", "node.restore")
+
+
+def written_keys(session: Session, action: str, revision: int, path: str | None, definitions: list[str] | None = None) -> list[str]:
+    """The variables a ``MULTI_KEY`` row set or removed, read from the value rows its revision
+    opened or closed: everywhere for an import (declarations and profile values too), at ``path``
+    and below for a node, since a batch or a revert may hold several such rows."""
+    from ais.resolver import _under
+
+    session.flush()
+    touched = or_(NodeVariable.created_rev == revision, NodeVariable.deleted_rev == revision)
+    if action == "import":
+        keys = set(session.scalars(select(NodeVariable.key).where(touched).distinct()))
+        in_profiles = or_(ProfileVariable.created_rev == revision, ProfileVariable.deleted_rev == revision)
+        keys |= set(session.scalars(select(ProfileVariable.key).where(in_profiles).distinct()))
+        return sorted(keys | set(definitions or ()))
+    if path is None:
+        return []
+    of_node = (Node.deleted_rev if action == "node.delete" else Node.created_rev) == revision
+    below = Node.path == path if action == "node.create" else or_(Node.path == path, _under(session, path))
+    stmt = select(NodeVariable.key).select_from(NodeVariable).join(Node, Node.id == NodeVariable.node_id).where(of_node, below, touched)
+    return sorted(set(session.scalars(stmt.distinct())))
 
 
 def row_key(target_type: str, target_id: str) -> str | None:
@@ -221,6 +249,29 @@ def node_lineage(session: Session, node_id: int) -> list[int]:
     while out[-1] in previous and previous[out[-1]] not in out:
         out.append(previous[out[-1]])
     return out
+
+
+def wrote_key(session: Session, ids: list[int], key: str):
+    """SQL filter: the ``MULTI_KEY`` rows that set or removed ``key`` on the node with ``ids``
+    (its lineage). Its value rows say at which revisions; within one, an import covers the
+    whole tree and a node's row the node at its path and everything below."""
+    rows = session.execute(
+        select(Node.path, NodeVariable.created_rev, NodeVariable.deleted_rev)
+        .select_from(NodeVariable)
+        .join(Node, Node.id == NodeVariable.node_id)
+        .where(NodeVariable.node_id.in_(ids), NodeVariable.key == key)
+    ).all()
+    revisions = {r for _path, created, deleted in rows for r in (created, deleted) if r is not None}
+    paths: set[str] = set()
+    for path in {row[0] for row in rows}:
+        parts = path.split(PATH_SEP)
+        paths |= {PATH_SEP.join(parts[: i + 1]) for i in range(len(parts))}
+    recorded = func.coalesce(AuditLog.after["path"].as_string(), AuditLog.before["path"].as_string())
+    return and_(
+        AuditLog.revision.in_(revisions),
+        AuditLog.id.in_(select(AuditKey.audit_id).where(AuditKey.key == key)),
+        or_(AuditLog.action == "import", and_(AuditLog.action.in_(MULTI_KEY), recorded.in_(paths))),
+    )
 
 
 def as_utc(value: dt.datetime | None) -> dt.datetime | None:

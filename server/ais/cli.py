@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import getpass
 import json
 import sys
@@ -71,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     vrs.add_argument("--value", help="only values that contain this text, ignoring case (with --exact: this value)")
     vrs.add_argument("--exact", action="store_true", help="the whole name, and --value as JSON (550.90 a number, '\"550.90\"' a string), else a plain string")
     vrs.add_argument("--hosts", action="store_true", help="list hosts and their resolved value instead of the nodes that set it")
+    vrs.add_argument("--missing", action="store_true", help="list the hosts that do not have the variable (not with --value)")
     vrs.add_argument("--subtree", help="only this node and below, e.g. all.commercial.prod")
     vrs.add_argument("--revision", type=int, help="as of this revision (default: current)")
     vrs.add_argument("--limit", type=int, help="at most this many rows (default: all)")
@@ -397,6 +399,8 @@ def _vars(args: argparse.Namespace) -> int:
         if args.revision is not None and s.get(Revision, args.revision) is None:
             raise SystemExit(f"revision {args.revision} does not exist")
         search = varsearch.host_values if args.hosts else varsearch.where_set
+        if args.missing:
+            search = functools.partial(varsearch.host_values, missing=True)
         scope: dict[str, Any] = {"subtree": args.subtree, "wanted": varsearch.parse_value(args.value, contains=not args.exact)}
         page = {"limit": args.limit if args.limit is not None else sys.maxsize, "offset": args.offset}
         key, others = args.key, 0
@@ -418,9 +422,13 @@ def _vars(args: argparse.Namespace) -> int:
         json.dump(out, sys.stdout, indent=2, default=str)
         print()
         return 0
-    rows = out["hosts"] if args.hosts else out["nodes"]
+    rows = out["hosts"] if args.hosts or args.missing else out["nodes"]
     what = f"{key} ({out['strategy']}{'' if out['declared'] else ', undeclared'}) at revision {out['revision']}"
-    if args.hosts:
+    if args.missing:
+        print(f"{what}: {out['without_key']} host(s) do not have it, {out['with_key']} do")
+        for r in rows:
+            print(f"{r['host']}\t{r['path']}")
+    elif args.hosts:
         print(f"{what}: {out['total']} host(s) match, {out['with_key']} have it, {out['without_key']} do not")
         print("values: " + ", ".join(f"{show(v['value'])} x{v['hosts']}" for v in out["values"]) + (" ..." if out["values_truncated"] else ""))
         for r in rows:

@@ -353,7 +353,8 @@ class AuditLog(Base):
 
 
 class AuditKey(Base):
-    """The variables an audit row changed when there are several (a ``profile.*`` row): ``GET
+    """The variables an audit row changed when there may be several (a ``profile.*`` row, an import,
+    a node created, deleted or restored with variables): ``GET
     /audit?key=`` matches ``audit_log.key`` or a row here. One-variable rows keep using
     ``audit_log.key`` alone."""
 

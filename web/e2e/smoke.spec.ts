@@ -361,6 +361,10 @@ test("variable search: where set, hosts by value, links from the tree, variables
   await expect(page.locator('table.host-values tr[data-host="db01"]')).toContainText("all.commercial.prod.dc1.db");
   await expect(page.locator('table.host-values tr[data-host="web01"]')).toContainText("all.commercial.prod");
 
+  // --- the hosts without it are listed on demand
+  await page.getByText("Hosts without it", { exact: true }).click();
+  await expect(page.getByRole("list", { name: "Hosts without it" }).getByRole("link", { name: "lab-web01" })).toBeVisible();
+
   // --- a value from the distribution filters the hosts to it
   await page.getByRole("list", { name: "Values" }).getByRole("link", { name: '"550.90"' }).click();
   await expect(page.getByTestId("host-count")).toHaveText(/^1 of 3 hosts match/);
