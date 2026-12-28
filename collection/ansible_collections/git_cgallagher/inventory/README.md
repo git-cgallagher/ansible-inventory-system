@@ -95,4 +95,4 @@ ansible-test integration --python 3.14            # one target per module: check
 
 ## Author
 
-Created and maintained by [**Appalachian Cloud Engineering (ACE)**](https://appalachiancloud.co).
+Created and maintained by **Chris Gallagher**, [**Appalachian Cloud Engineering (ACE)**](https://appalachiancloud.co).

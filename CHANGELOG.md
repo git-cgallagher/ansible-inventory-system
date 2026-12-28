@@ -74,9 +74,9 @@
   offline tests (`.github/ci/ci-green-test.sh`). Nothing else changes: no new version, and the
   collection, server and UI are untouched.
 - **The server needs FastAPI 0.121 or newer** (was 0.115), for the first fix below.
-- **Appalachian Cloud Engineering (ACE) is credited as the creator and maintainer**: in both READMEs
-  and in the metadata of the server package, the web UI and the collection. The license and its
-  copyright line are unchanged.
+- **Chris Gallagher and Appalachian Cloud Engineering (ACE) are credited as the creator and
+  maintainer**: in both READMEs and in the metadata of the server package, the web UI and the
+  collection. The license and its copyright line are unchanged.
 
 ### Fixed
 - **Deletes and moves no longer read the whole tree** to find the nodes below one.
