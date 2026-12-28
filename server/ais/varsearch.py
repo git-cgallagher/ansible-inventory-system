@@ -31,6 +31,12 @@ contribution); ``host_values`` compares the whole resolved value, which for ``me
 ``append`` / ``unique_append`` is the folded result (every contribution down the chain), not one
 node's part of it.
 
+With ``contains`` the text is looked for inside the value instead, ignoring case (``Wanted``).
+
+``find_keys`` (``GET /api/v1/vars/find``) comes before either question when only part of a name is
+known: the variables whose name contains a text, with how often each is set. The Search page and
+``ais vars`` start there and go on with one exact name; the two questions above never guess a name.
+
 A third pair serves suggestions while someone types a variable: ``keys_in_use`` (``GET
 /api/v1/vars/keys``) and ``values_in_use`` (``GET /api/v1/vars/values?key=``). Both count stored
 rows at the current revision and resolve nothing, so for a fold strategy they give the
@@ -51,27 +57,41 @@ from ais.models import MergeStrategy, Node, NodeKind, NodeVariable, ProfileAttac
 from ais.resolver import _emitted, _live_at, _under, current_revision, fold, load_snapshot, profile_source
 
 MAX_VALUES = 50  # distinct resolved values summarized in ``host_values``'s ``values``
+FIND_VALUES = 3  # example values per variable in ``find_keys``
 
 
 @dataclass(frozen=True)
 class Wanted:
-    """A parsed ``value=`` query: ``given`` False means no value filter."""
+    """A parsed ``value=`` query: ``given`` False means no value filter. With ``contains``,
+    ``value`` is a text to find in the value, ignoring case: in a string itself, or in the value
+    written as JSON, with or without spaces (so ``"550.90"`` with its quotes is still that whole
+    string, and a list or an object matches on anything inside it)."""
 
     given: bool = False
     value: Any = None
+    contains: bool = False
 
     def matches(self, value: Any) -> bool:
-        return not self.given or canonical(value) == canonical(self.value)
+        if not self.given:
+            return True
+        if not self.contains:
+            return canonical(value) == canonical(self.value)
+        needle = self.value.casefold()
+        if isinstance(value, str) and needle in value.casefold():
+            return True
+        return any(needle in json.dumps(value, ensure_ascii=False, separators=s).casefold() for s in ((", ", ": "), (",", ":")))
 
 
 NO_VALUE = Wanted()
 
 
-def parse_value(text: str | None) -> Wanted:
+def parse_value(text: str | None, contains: bool = False) -> Wanted:
     """``value=`` as JSON, or as a plain string when it is not valid JSON; empty = no filter
-    (send ``""`` to look for the empty string)."""
+    (send ``""`` to look for the empty string). With ``contains`` the text is kept as typed."""
     if text is None or text == "":
         return NO_VALUE
+    if contains:
+        return Wanted(True, text, contains=True)
     try:
         return Wanted(True, json.loads(text))
     except ValueError:
@@ -254,6 +274,86 @@ def host_values(
         "limit": limit,
         "offset": offset,
         "hosts": items[offset : offset + limit],
+    }
+
+
+def find_keys(
+    session: Session,
+    q: str,
+    revision: int | None = None,
+    *,
+    subtree: str | None = None,
+    wanted: Wanted = NO_VALUE,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """The variables whose name contains ``q`` (ignoring case): the one named exactly
+    ``q`` first, then by name. ``KeyError`` for an
+    unknown subtree.
+
+    Each item: ``key``, ``strategy``, ``declared``, ``nodes`` (``where_set``'s ``total`` for the
+    same scope and value) and ``values``, the ``FIND_VALUES`` most common of the ``values_total``
+    distinct values counted. Like ``where_set`` it compares what each node and attached profile
+    stores, not folds. Without a value or a subtree, names that are only declared, or only held by
+    a profile attached nowhere, are listed too, with ``nodes`` 0."""
+    rev = revision if revision is not None else current_revision(session)
+    node_scope = None
+    if subtree:
+        root = _scope_root(session, subtree, rev)
+        node_scope = or_(Node.path.in_(root.ancestors_paths()), _under(session, subtree))
+
+    # Grouped as text in SQL (``json`` has no equality on PostgreSQL), so a value on every host is
+    # one row here; then by ``canonical``, because the text keeps an object's key order.
+    own_text = cast(NodeVariable.value, Text)
+    own = (
+        select(NodeVariable.key, own_text, func.count())
+        .join(Node, NodeVariable.node_id == Node.id)
+        .where(NodeVariable.key.icontains(q, autoescape=True), _live_at(NodeVariable, rev), _live_at(Node, rev))
+        .group_by(NodeVariable.key, own_text)
+    )
+    held_text = cast(ProfileVariable.value, Text)
+    attached = (
+        select(ProfileVariable.key, held_text, func.count())
+        .join(ProfileAttachment, ProfileAttachment.profile == ProfileVariable.profile)
+        .join(Node, ProfileAttachment.node_id == Node.id)
+        .where(ProfileVariable.key.icontains(q, autoescape=True), _live_at(ProfileVariable, rev), _live_at(ProfileAttachment, rev), _live_at(Node, rev))
+        .group_by(ProfileVariable.key, held_text)
+    )
+    found: dict[str, Counter[str]] = {}
+    for stmt in (own, attached):
+        if node_scope is not None:
+            stmt = stmt.where(node_scope)
+        for key, raw, n in session.execute(stmt):
+            value = json.loads(raw)
+            if wanted.matches(value):
+                found.setdefault(key, Counter())[canonical(value)] += n
+
+    definitions = {d.name: d.merge_strategy for d in session.scalars(select(VariableDefinition).where(VariableDefinition.name.icontains(q, autoescape=True)))}
+    if not wanted.given and not subtree:
+        held = select(ProfileVariable.key).where(ProfileVariable.key.icontains(q, autoescape=True), _live_at(ProfileVariable, rev))
+        for key in {*definitions, *session.scalars(held)}:
+            found.setdefault(key, Counter())
+
+    out: dict[str, Any] = {"revision": rev, "q": q, "subtree": subtree}
+    if wanted.given:
+        out["value"] = wanted.value
+    names = sorted(found, key=lambda k: (k != q, k))  # first, so a page never leaves out the name itself
+    return {
+        **out,
+        "total": len(names),
+        "limit": limit,
+        "offset": offset,
+        "keys": [
+            {
+                "key": key,
+                "strategy": definitions.get(key, MergeStrategy.replace).value,
+                "declared": key in definitions,
+                "nodes": found[key].total(),
+                "values": [json.loads(c) for c, _ in sorted(found[key].items(), key=lambda e: (-e[1], e[0]))[:FIND_VALUES]],
+                "values_total": len(found[key]),
+            }
+            for key in names[offset : offset + limit]
+        ],
     }
 
 

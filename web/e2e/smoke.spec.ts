@@ -367,11 +367,32 @@ test("variable search: where set, hosts by value, links from the tree, variables
   await expect(page.locator("table.host-values tbody tr")).toHaveCount(1);
   await expect(page.locator('table.host-values tr[data-host="db01"]')).toBeVisible();
 
-  // --- a number is not the string: typed values follow YAML/JSON
+  // --- that link is an exact match, where a number is not the string: typed values follow YAML/JSON
+  await expect(page.getByRole("checkbox", { name: "Exact match" })).toBeChecked();
   await page.getByRole("textbox", { name: "Value" }).fill("550.90");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByTestId("set-count")).toHaveText("Set on 0 nodes");
   await expect(page.getByTestId("host-count")).toHaveText(/^0 of 3 hosts match/);
+
+  // --- without it, part of the value and of the name is enough, in any case
+  await page.getByRole("checkbox", { name: "Exact match" }).uncheck();
+  await page.getByRole("textbox", { name: "Value" }).fill("50.9");
+  await page.getByRole("combobox", { name: "Variable key" }).fill("2E_GP");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByTestId("set-count")).toHaveText("Set on 1 node"); // the only variable with that in its name
+  await expect(page.getByTestId("host-count")).toHaveText(/^1 of 3 hosts match/);
+  await page.getByRole("combobox", { name: "Variable key" }).fill("nothing_like_it");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByTestId("found-none")).toContainText("nothing_like_it");
+  // several names: a list to pick from, which keeps the subtree
+  await page.getByRole("textbox", { name: "Value" }).fill("");
+  await page.getByRole("combobox", { name: "Variable key" }).fill("p");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByTestId("found-count")).toHaveText(/^\d+ variables match$/);
+  await expect(page.locator('table.found-vars tr[data-key="http_port"]')).toContainText("8080");
+  await page.locator("table.found-vars").getByRole("link", { name: "e2e_gpu" }).click();
+  await expect(page).toHaveURL(/#\/search\?key=e2e_gpu&subtree=all\.commercial$/);
+  await expect(page.getByTestId("set-count")).toHaveText("Set on 2 nodes");
 
   // --- history by key alone (editor): both writes, on two different nodes
   await page.getByRole("textbox", { name: "Value" }).fill("");

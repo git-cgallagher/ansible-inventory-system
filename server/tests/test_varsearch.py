@@ -365,6 +365,81 @@ def test_cli_vars(tmp_path):
     assert {h["host"]: h["value"] for h in doc["hosts"]} == {"fed-edge01": ["vim", "curl", "aide", "haproxy"], "fed-web01": ["vim", "curl", "aide"]}
 
 
+def test_cli_vars_finds_part_of_a_name(tmp_path):
+    from tests.conftest import SEED
+
+    db = tmp_path / "ais.db"
+    _ais(db, "import", str(SEED))
+    # one name contains it: the same answer as for the whole name
+    assert _ais(db, "vars", "TTP_PO") == _ais(db, "vars", "http_port")
+    assert _ais(db, "vars", "ttp_po", "--exact").splitlines() == ["ttp_po (replace, undeclared) at revision 1: set on 0 node(s)"]
+    # part of a value: 8080 and 8081; exactly 808 is nowhere
+    assert len(_ais(db, "vars", "http_port", "--value", "808").splitlines()) == 3
+    assert len(_ais(db, "vars", "http_port", "--value", "808", "--exact").splitlines()) == 1
+    # several names: they are listed
+    lines = _ais(db, "vars", "p").splitlines()
+    assert lines[0] == f"{len(lines) - 1} variables contain 'p' at revision 1"
+    assert "http_port\tset on 3 node(s)\t443, 8080, 8081" in lines
+    assert len(_ais(db, "vars", "p", "--limit", "1").splitlines()) == 2
+
+
+# ------------------------------------------------------------ part of a name or a value
+
+
+def _find(client: AuthClient, q: str, **params):
+    r = client.get("/api/v1/vars/find", params={"q": q, **params})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_find_lists_the_variables_whose_name_contains_the_text(deep, viewer, editor, anon):
+    out = _find(viewer, "R")  # any case
+    assert out["total"] == 1 and out["revision"] == deep
+    assert out["keys"] == [{"key": "drv", "strategy": "replace", "declared": True, "nodes": 4, "values": ["550.90", "560.35", 550.9], "values_total": 3}]
+    assert [k["key"] for k in _find(viewer, "g")["keys"]] == ["cfg", "pkgs"]
+    assert _find(viewer, "g", limit=1, offset=1)["keys"][0]["key"] == "pkgs"
+    r = editor.put("/api/v1/nodes/all.b2/vars/a_drv", json={"value": 1}, if_match=current_rev(editor))
+    assert r.status_code == 200, r.text
+    assert [k["key"] for k in _find(viewer, "drv")["keys"]] == ["drv", "a_drv"]  # the name itself first
+    r = editor.delete("/api/v1/nodes/all.b2/vars/a_drv", if_match=current_rev(editor))
+    # "_" and "%" are characters of the name, not wildcards
+    assert _find(viewer, "_")["total"] == _find(viewer, "%")["total"] == 0
+    assert anon.get("/api/v1/vars/find", params={"q": "d"}).status_code == 401
+    assert viewer.get("/api/v1/vars/find", params={"q": ""}).status_code == 422
+    assert viewer.get("/api/v1/vars/find", params={"q": "d", "subtree": "all.nope"}).status_code == 404
+    assert viewer.get("/api/v1/vars/find", params={"q": "d", "revision": 9999}).status_code == 404
+
+
+def test_find_counts_what_where_set_lists(deep, viewer, editor):
+    """The same scope, value and revision give the same count, attached profiles included."""
+    r = editor.put("/api/v1/profiles/gpu", json={"vars": {"drv": "570.86", "drv_extra": 1}}, if_match=current_rev(editor))
+    assert r.status_code == 200, r.text
+    assert {k["key"]: k["nodes"] for k in _find(viewer, "drv")["keys"]} == {"drv": 4, "drv_extra": 0}  # held, attached nowhere
+    r = editor.put("/api/v1/nodes/all.b2.dev/profiles/gpu", json={}, if_match=current_rev(editor))
+    assert r.status_code == 200, r.text
+    for scope in ({}, {"subtree": "all.b1.prod.dc1.g1.g2"}, {"subtree": "all.b2"}, {"revision": deep}):
+        for value in ({}, {"value": "50.9", "match": "contains"}, {"value": '"550.90"', "match": "exact"}, {"value": "a", "match": "contains"}):
+            found = {k["key"]: k["nodes"] for k in _find(viewer, "r", **scope, **value)["keys"]}
+            found |= {k["key"]: k["nodes"] for k in _find(viewer, "g", **scope, **value)["keys"]}
+            for key in ("drv", "drv_extra", "pkgs", "cfg"):
+                assert found.get(key, 0) == _where(viewer, key, **scope, **value)["total"], (key, scope, value)
+
+
+def test_value_contains_looks_inside_the_value(deep, viewer):
+    def paths(key, value):
+        return [n["path"] for n in _where(viewer, key, value=value, match="contains")["nodes"]]
+
+    assert paths("drv", "50.9") == ["all.b1.prod.dc1.g1", "all.b1.prod.dc1.g1.g2.g3.h1", "all.b2.dev.dc9.h7"]  # strings and the number
+    assert paths("drv", '"550.90"') == ["all.b1.prod.dc1.g1", "all.b2.dev.dc9.h7"]  # quoted: that string
+    assert paths("pkgs", "C") == ["all.b1.prod.dc1.g1.g2"]  # an item of a list, any case
+    assert paths("pkgs", '["a","c"]') == paths("pkgs", '["a", "c"]') == ["all.b1.prod.dc1.g1.g2"]
+    assert paths("cfg", '"b"') == ["all.b1.prod.dc1"]  # a key of an object
+    # hosts match on what they resolve to; without match= the comparison stays exact
+    assert {h["host"] for h in _hosts(viewer, "drv", value="560", match="contains")["hosts"]} == {"h4", "h5"}
+    assert _hosts(viewer, "drv", value="560")["total"] == 0
+    assert viewer.get("/api/v1/vars", params={"key": "drv", "match": "regex"}).status_code == 422
+
+
 # ------------------------------------------------------------ names and values in use
 
 

@@ -542,6 +542,26 @@ class HostValues(SearchHead):
     hosts: list[HostValue]
 
 
+class FoundKey(BaseModel):
+    key: str
+    strategy: MergeStrategy
+    declared: bool
+    nodes: int = Field(description="How many nodes set it, themselves or through an attached profile (`total` of `GET /vars`)")
+    values: list[Any] = Field(description="The most common of the values they set")
+    values_total: int = Field(description="How many distinct values they set")
+
+
+class FoundKeys(BaseModel):
+    revision: int
+    q: str
+    subtree: str | None
+    value: Any = None
+    total: int
+    limit: int
+    offset: int
+    keys: list[FoundKey]
+
+
 class KeyUse(BaseModel):
     key: str
     nodes: int

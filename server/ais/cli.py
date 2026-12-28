@@ -6,6 +6,7 @@ import argparse
 import getpass
 import json
 import sys
+from typing import Any
 
 from ais.db import init_db, session_scope
 from ais.importer import ImportError_, import_tree_report
@@ -65,9 +66,10 @@ def main(argv: list[str] | None = None) -> int:
     ren.add_argument("--revision", type=int)
     ren.add_argument("--facts", help="JSON object of mock facts")
     ren.add_argument("--no-template", action="store_true")
-    vrs = sub.add_parser("vars", help="where a variable is set, or which hosts have which value (GET /api/v1/vars)")
-    vrs.add_argument("key", help="the variable name, e.g. gpu_driver")
-    vrs.add_argument("--value", help="only this value: JSON (550.90 a number, '\"550.90\"' a string), else a plain string")
+    vrs = sub.add_parser("vars", help="where a variable is set, or which hosts have which value (GET /api/v1/vars); part of a name lists the variables that contain it")
+    vrs.add_argument("key", help="the variable name or a part of it, e.g. gpu_driver or driver")
+    vrs.add_argument("--value", help="only values that contain this text, ignoring case (with --exact: this value)")
+    vrs.add_argument("--exact", action="store_true", help="the whole name, and --value as JSON (550.90 a number, '\"550.90\"' a string), else a plain string")
     vrs.add_argument("--hosts", action="store_true", help="list hosts and their resolved value instead of the nodes that set it")
     vrs.add_argument("--subtree", help="only this node and below, e.g. all.commercial.prod")
     vrs.add_argument("--revision", type=int, help="as of this revision (default: current)")
@@ -381,7 +383,9 @@ def _export_tree(args: argparse.Namespace) -> int:
 
 
 def _vars(args: argparse.Namespace) -> int:
-    """The CLI twin of ``GET /api/v1/vars`` (``--hosts``: ``/vars/hosts``), read in-process."""
+    """The CLI twin of ``GET /api/v1/vars`` (``--hosts``: ``/vars/hosts``), read in-process.
+    Unless ``--exact``, the name may be a part (``/vars/find``): the variable of exactly that name,
+    or the only one that contains it, is shown; else the ones that contain it are listed."""
     from ais import varsearch
     from ais.models import Revision
     from ais.resolver import key_error_message
@@ -393,24 +397,29 @@ def _vars(args: argparse.Namespace) -> int:
         if args.revision is not None and s.get(Revision, args.revision) is None:
             raise SystemExit(f"revision {args.revision} does not exist")
         search = varsearch.host_values if args.hosts else varsearch.where_set
+        scope: dict[str, Any] = {"subtree": args.subtree, "wanted": varsearch.parse_value(args.value, contains=not args.exact)}
+        page = {"limit": args.limit if args.limit is not None else sys.maxsize, "offset": args.offset}
+        key, others = args.key, 0
         try:
-            out = search(
-                s,
-                args.key,
-                args.revision,
-                subtree=args.subtree,
-                wanted=varsearch.parse_value(args.value),
-                limit=args.limit if args.limit is not None else sys.maxsize,
-                offset=args.offset,
-            )
+            if not args.exact:
+                found = varsearch.find_keys(s, key, args.revision, **scope, limit=sys.maxsize)
+                names = [k["key"] for k in found["keys"]]
+                if key not in names and len(names) > 1:
+                    return _found_vars(varsearch.find_keys(s, key, args.revision, **scope, **page), args)
+                if key not in names and names:
+                    key = names[0]
+                others = len(names) - (key in names)
+            out = search(s, key, args.revision, **scope, **page)
         except KeyError as exc:
             raise SystemExit(key_error_message(exc))
+    if others:
+        print(f"{others} more variable(s) contain {args.key!r} (part of the name lists them all)", file=sys.stderr)
     if args.json:
         json.dump(out, sys.stdout, indent=2, default=str)
         print()
         return 0
     rows = out["hosts"] if args.hosts else out["nodes"]
-    what = f"{args.key} ({out['strategy']}{'' if out['declared'] else ', undeclared'}) at revision {out['revision']}"
+    what = f"{key} ({out['strategy']}{'' if out['declared'] else ', undeclared'}) at revision {out['revision']}"
     if args.hosts:
         print(f"{what}: {out['total']} host(s) match, {out['with_key']} have it, {out['without_key']} do not")
         print("values: " + ", ".join(f"{show(v['value'])} x{v['hosts']}" for v in out["values"]) + (" ..." if out["values_truncated"] else ""))
@@ -427,6 +436,22 @@ def _vars(args: argparse.Namespace) -> int:
             print(f"profile:{p['name']}\t{show(p['value'])}\t(the profile itself)")
     if out["total"] > out["offset"] + len(rows):
         print(f"... {out['total'] - out['offset'] - len(rows)} more (--offset {out['offset'] + len(rows)})", file=sys.stderr)
+    return 0
+
+
+def _found_vars(out: dict[str, Any], args: argparse.Namespace) -> int:
+    """``ais vars`` when several names contain the text: the names, to pick one from."""
+    if args.json:
+        json.dump(out, sys.stdout, indent=2, default=str)
+        print()
+        return 0
+    print(f"{out['total']} variables contain {args.key!r} at revision {out['revision']}")
+    for k in out["keys"]:
+        more = f", ... ({k['values_total']} values)" if k["values_total"] > len(k["values"]) else ""
+        print(f"{k['key']}\tset on {k['nodes']} node(s)\t{', '.join(json.dumps(v, sort_keys=True) for v in k['values'])}{more}")
+    rest = out["total"] - out["offset"] - len(out["keys"])
+    if rest > 0:
+        print(f"... {rest} more (--offset {out['offset'] + len(out['keys'])})", file=sys.stderr)
     return 0
 
 

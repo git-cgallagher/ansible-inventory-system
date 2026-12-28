@@ -10,6 +10,7 @@ makes goes to ``/api/v1`` with the bearer like any other client.
 from __future__ import annotations
 
 import datetime as dt
+import enum
 import hashlib
 import json
 import logging
@@ -318,19 +319,25 @@ def variable(name: str, principal: Principal = viewer, session: Session = DbSess
 _VALUE_HELP = (
     "Only this value: JSON (550.90 is a number, \"550.90\" a string), or a plain string when it is "
     "not valid JSON. On /vars a node's own value; on /vars/hosts the whole resolved value (the fold, "
-    "for merge/append strategies)."
+    "for merge/append strategies). With match=contains: a text to find anywhere in the value, ignoring case."
 )
+
+
+class Match(str, enum.Enum):
+    exact = "exact"
+    contains = "contains"
 
 
 def _search_args(
     key: str = Query(..., min_length=1, max_length=255, description="The variable name"),
     value: str | None = Query(None, description=_VALUE_HELP),
+    match: Match = Query(Match.exact, description="How `value` is compared. The name is always exact; `/vars/find` finds names by a part"),
     subtree: str | None = Query(None, description="Only this node and what is below it (plus, on /vars, the ancestors that set the key)"),
     revision: RowId | None = Query(None, description="As of this revision (default: current)"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ) -> dict[str, Any]:
-    return {"key": key, "wanted": varsearch.parse_value(value), "subtree": subtree or None, "revision": revision, "limit": limit, "offset": offset}
+    return {"key": key, "wanted": varsearch.parse_value(value, match is Match.contains), "subtree": subtree or None, "revision": revision, "limit": limit, "offset": offset}
 
 
 @app.get("/api/v1/vars", **op("find_where_set", "Which nodes set a variable", "Search", m.WhereSet))
@@ -352,6 +359,28 @@ def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principa
     _check_revision(session, args["revision"])
     try:
         return varsearch.host_values(session, args.pop("key"), **args)
+    except KeyError as exc:
+        raise HTTPException(404, key_error_message(exc)) from exc
+
+
+@app.get("/api/v1/vars/find", **op("find_variables", "Find variables by part of a name", "Search", m.FoundKeys))
+def vars_find(
+    q: str = Query(..., min_length=1, max_length=255, description="Part of the variable name, ignoring case"),
+    value: str | None = Query(None, description="Only variables set to such a value somewhere (a node's or profile's own value, not the fold)"),
+    match: Match = Query(Match.contains, description="How `value` is compared: as a text inside the value, ignoring case, or `exact` (typed JSON, as on `/vars`)"),
+    subtree: str | None = Query(None, description="Only what this node, its ancestors and the nodes below it set"),
+    revision: RowId | None = Query(None, description="As of this revision (default: current)"),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    principal: Principal = viewer,
+    session: Session = DbSession,
+) -> dict[str, Any]:
+    """Which variables have this text in their name? Each with how many nodes set it and its most
+    common values: the variable of exactly that name first, then by name. Ask `/vars` and `/vars/hosts` about one of them."""
+    _check_revision(session, revision)
+    wanted = varsearch.parse_value(value, match is Match.contains)
+    try:
+        return varsearch.find_keys(session, q, revision, subtree=subtree or None, wanted=wanted, limit=limit, offset=offset)
     except KeyError as exc:
         raise HTTPException(404, key_error_message(exc)) from exc
 

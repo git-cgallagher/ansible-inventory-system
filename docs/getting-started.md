@@ -1070,7 +1070,7 @@ ais vars http_port                       # where is it set? (the nodes that set 
 # all.commercial.lab.dc1.web    8081
 # all.commercial.prod.dc1.web   8080
 # all.federal.prod.dc2.web      443
-ais vars http_port --hosts --value 443   # which hosts get 443?
+ais vars http_port --hosts --value 443 --exact   # which hosts get 443?
 # http_port (replace, undeclared) at revision 1: 2 host(s) match, 5 have it, 1 do not
 # values: 8080 x2, 443 x2, 8081 x1
 # fed-edge01    443     from all.federal.prod.dc2.web
@@ -1079,12 +1079,25 @@ ais vars packages --hosts --subtree all.federal
 # fed-edge01    ["vim", "curl", "aide", "haproxy"]      folded from all + all.federal + all.federal.prod.dc2.web.edge
 ```
 
+Part of a name or of a value is enough, in any case. When several variables contain the text they
+are listed; when one does, or one has exactly that name, you get the answer for it:
+
+```bash
+ais vars port                            # the only name with "port" in it: same as http_port
+ais vars http_port --value 808           # 8080 and 8081
+ais vars p                               # several: each name, how many nodes set it, common values
+```
+
+`--exact` (the page's "Exact match") takes the name and the value as they are. Use it in scripts,
+so that a new variable with a longer name can't change the answer.
+
 The same through the API (viewer role), the `variable_info` module and the UI's **Search** page
 (also reached from the "where set" link on every variable of the Variables page and of a node
 page, and from the find box above the tree, which searches under the selected node):
 
 ```bash
 curl -s -H "$H" 'http://127.0.0.1:8000/api/v1/vars?key=http_port'
+curl -s -H "$H" 'http://127.0.0.1:8000/api/v1/vars/find?q=driver'       # the names that contain it
 curl -s -H "$H" -G 'http://127.0.0.1:8000/api/v1/vars/hosts' --data-urlencode 'key=gpu_driver' \
   --data-urlencode 'value="550.90"' --data-urlencode 'subtree=all.commercial.prod'
 curl -s -H "$H" 'http://127.0.0.1:8000/api/v1/audit?key=gpu_driver'     # editor: who changed it, anywhere
@@ -1099,6 +1112,9 @@ curl -s -H "$H" 'http://127.0.0.1:8000/api/v1/audit?key=gpu_driver'     # editor
   register: old_driver   # .nodes, .hosts (host, path, value, from), .value_counts, .with_key, .without_key
 ```
 
+`/vars` and `/vars/hosts` take the exact name, and the exact `value` unless you add
+`match=contains`. The module is always exact.
+
 How to read the answers:
 
 - **Where set** lists only the nodes that set the key **themselves**, sorted by path, with their
@@ -1111,9 +1127,11 @@ How to read the answers:
   root first). Hosts without the key are counted (`without_key`), not listed. `values` is the
   distribution over the whole scope ("20 hosts on 560.35, 10 on 550.90"), the 50 most common.
 - **`value` is JSON, and the type counts.** `550.90` is the number, `"550.90"` the string, so
-  quote a string that looks like a number (on the shell: `--value '"550.90"'`); text that is not
+  quote a string that looks like a number (on the shell: `--exact --value '"550.90"'`); text that is not
   valid JSON (`nvidia-550`) is taken as a plain string. Objects match whatever their key order.
-  The UI's value box takes YAML (JSON is YAML) and sends JSON. A node matches on its **own**
+  With "Exact match" the UI's value box takes YAML (JSON is YAML) and sends JSON. All of this is about
+  exact values; a part of a value is looked for in the string, or in the value written as JSON, so
+  `550` finds the number and the string, and `"550.90"` with its quotes only the string. A node matches on its **own**
   value; a host on its **whole resolved value**, which for a fold key is the folded result
   (`["vim", "curl", "aide"]`), not one node's contribution.
 - **Revision and paging.** `revision` searches the tree as it was; the default is the current
