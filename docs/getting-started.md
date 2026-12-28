@@ -438,7 +438,7 @@ open straight away. The pickers never download the whole tree: each pause in typ
 
 ### Ansible modules (inventory as code)
 
-The `git_cgallagher.inventory` collection manages the inventory from a playbook. Every module
+The `appalachiancloud.ais` collection manages the inventory from a playbook. Every module
 supports check mode and `--diff`, changes nothing when nothing differs, and needs an **editor**
 token. Check mode asks the server for a dry run of each write, so it refuses what the write
 would refuse and returns `impact` (the hosts the change reaches; `--diff` prints a summary):
@@ -447,17 +447,17 @@ would refuse and returns `impact` (the hosts the change reaches; `--diff` prints
 - hosts: localhost
   gather_facts: false
   module_defaults:
-    group/git_cgallagher.inventory.inventory:
+    group/appalachiancloud.ais.inventory:
       url: https://inventory.example.com      # or AIS_URL; token from AIS_TOKEN
   tasks:
-    - git_cgallagher.inventory.node:
+    - appalachiancloud.ais.node:
         path: all.commercial.prod.dc1.cache
         vars: {redis_port: 6379}
-    - git_cgallagher.inventory.host:
+    - appalachiancloud.ais.host:
         name: cache01
         parent_path: all.commercial.prod.dc1.cache
         ansible_host: 10.1.3.11
-    - git_cgallagher.inventory.variable:
+    - appalachiancloud.ais.variable:
         path: all.commercial.prod
         key: log_level
         value: error
@@ -465,13 +465,18 @@ would refuse and returns `impact` (the hosts the change reaches; `--diff` prints
 
 The modules are `node`, `host`, `variable`, `variable_definition`, `tag`, `node_move`, `import`,
 `revert`, `node_info`, `render_info`, `variable_info` and `tag_info`. Each takes a `change` id that every revision it writes
-records ([Undo a change](#undo-a-change)). `ansible-doc git_cgallagher.inventory.<name>` documents each.
+records ([Undo a change](#undo-a-change)). `ansible-doc appalachiancloud.ais.<name>` documents each.
 Install the collection from the GitHub release (it is not on Ansible Galaxy):
 
 ```bash
 ansible-galaxy collection install \
   https://github.com/git-cgallagher/ansible-inventory-system/releases/download/v0.4.1/git_cgallagher-inventory-0.4.1.tar.gz
 ```
+
+**Releases up to v0.4.1 have the collection's old name, `git_cgallagher.inventory`**; with them,
+write that wherever this page says `appalachiancloud.ais`. Later releases attach both tarballs:
+`appalachiancloud-ais`, and `git_cgallagher-inventory`, which only redirects the old name so that
+existing playbooks and inventory files keep working. Install both if yours still use it.
 
 ### The REST API
 
@@ -533,7 +538,7 @@ Tags are named sets of paths for `--limit` and `hosts:` patterns. A member that'
 brings in every host under it. Manage them with the `tag` module (or the UI's Tags page):
 
 ```yaml
-- git_cgallagher.inventory.tag:
+- appalachiancloud.ais.tag:
     name: canary
     description: first to get changes
     paths: [all.commercial.lab, all.commercial.prod.dc1.web.web01]
@@ -611,7 +616,7 @@ server's render shows (the parity test proves it, profiles included).
 **Changing one is one write.** Bumping the driver everywhere the profile is attached:
 
 ```yaml
-- git_cgallagher.inventory.profile:
+- appalachiancloud.ais.profile:
     name: gpu-a100
     vars: {gpu_driver: "570.86"}
     change: CHG0012345
@@ -666,7 +671,7 @@ A variable doesn't need declaring to be used. Declare one when it should **merge
 **checked against a JSON Schema**:
 
 ```yaml
-- git_cgallagher.inventory.variable_definition:
+- appalachiancloud.ais.variable_definition:
     name: http_port
     merge_strategy: replace
     description: Port the web role listens on.
@@ -852,7 +857,7 @@ generic "could not be verified by inventory plugin" warning:
 
 ```yaml
 # inventory/ais.yml
-plugin: git_cgallagher.inventory.db
+plugin: appalachiancloud.ais.db
 url: https://inventory.example.com
 # subtree: all.federal.prod      # only this part of the tree
 # revision: 1234                 # pin to an exact revision (reproducible reruns)
@@ -1099,7 +1104,7 @@ curl -s -H "$H" 'http://127.0.0.1:8000/api/v1/audit?key=gpu_driver'     # editor
 ```
 
 ```yaml
-- git_cgallagher.inventory.variable_info:
+- appalachiancloud.ais.variable_info:
     key: gpu_driver
     value: "550.90"
     subtree: all.commercial.prod
@@ -1416,7 +1421,7 @@ As of 0.4.1:
 | You see | Means | Do |
 |---|---|---|
 | a playbook prints `Could not match supplied host pattern` and `skipping: no hosts matched`, and exits 0 | the inventory didn't load, and Ansible treats that as a warning. Look above for `Failed to parse inventory`: `Connection refused` (server down), `404` with `revision=` in the URL (a pinned revision that doesn't exist), `rejected the token`, or `could not be verified by inventory plugin` (next row) | fix the cause, and set `any_unparsed_is_failed = True` under `[inventory]` so it fails the run next time (section 8) |
-| `inventory source '…' could not be verified by inventory plugin 'git_cgallagher.inventory.db'` | the file's name doesn't end in `ais.yml`, `ais.yaml`, `inventory.yml` or `inventory.yaml` | rename it (e.g. `prod.ais.yml`) |
+| `inventory source '…' could not be verified by inventory plugin 'appalachiancloud.ais.db'` | the file's name doesn't end in `ais.yml`, `ais.yaml`, `inventory.yml` or `inventory.yaml` | rename it (e.g. `prod.ais.yml`) |
 | with `-i plugin.py`: `Failed to parse inventory with 'ini' plugin … Error parsing host definition` | Ansible tried to read the script as an INI file: it isn't executable, or it ran and failed | `chmod +x plugin.py`; if a `'script' plugin` warning comes first, the `ais:` line in it is the real cause |
 | `Completely failed to parse inventory source` | the inventory didn't load and `any_unparsed_is_failed` is on, as it should be | the warnings above it say why (the two rows above) |
 | `[WARNING]: ais: inventory revision N comes from Ansible's inventory cache` | `cache: true` is set; the server wasn't asked, so the hosts can be up to `cache_timeout` old | `--flush-cache`, or remove `cache: true` (section 8) |

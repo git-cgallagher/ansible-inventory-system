@@ -30,7 +30,8 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SEED = ROOT / "examples" / "seed.yml"
-COLLECTION = ROOT / "collection" / "ansible_collections" / "git_cgallagher" / "inventory"
+COLLECTION = ROOT / "collection" / "ansible_collections" / "appalachiancloud" / "ais"
+OLD_NAME = ROOT / "collection" / "ansible_collections" / "git_cgallagher" / "inventory"
 PLAYBOOKS = pathlib.Path(__file__).parent / "playbooks"
 SERVER_BIN = pathlib.Path(sys.executable).parent
 ANSIBLE_BIN = pathlib.Path(os.environ.get("AIS_E2E_ANSIBLE_BIN") or SERVER_BIN)
@@ -187,17 +188,28 @@ def viewer(server) -> Api:
 # -------------------------------------------------------------------- Ansible
 
 
-@pytest.fixture(scope="session")
-def collections(tmp_path_factory) -> pathlib.Path:
-    """The collection built and installed the way a user gets it: what the tarball leaves out is
+def _install(tmp: pathlib.Path, *sources: pathlib.Path) -> pathlib.Path:
+    """Build and install collections the way a user gets them: what a tarball leaves out is
     missing here too."""
-    tmp = tmp_path_factory.mktemp("collection")
     env = clean_env(ANSIBLE_HOME=str(tmp / "home"))
     galaxy = str(ANSIBLE_BIN / "ansible-galaxy")
-    subprocess.run([galaxy, "collection", "build", str(COLLECTION), "--output-path", str(tmp)], check=True, capture_output=True, env=env)
-    (tarball,) = tmp.glob("git_cgallagher-inventory-*.tar.gz")
-    subprocess.run([galaxy, "collection", "install", str(tarball), "-p", str(tmp / "installed"), "--offline"], check=True, capture_output=True, env=env)
+    for source in sources:
+        subprocess.run([galaxy, "collection", "build", str(source), "--output-path", str(tmp)], check=True, capture_output=True, env=env)
+    tarballs = sorted(map(str, tmp.glob("*.tar.gz")))
+    assert len(tarballs) == len(sources)
+    subprocess.run([galaxy, "collection", "install", *tarballs, "-p", str(tmp / "installed"), "--offline"], check=True, capture_output=True, env=env)
     return tmp / "installed"
+
+
+@pytest.fixture(scope="session")
+def collections(tmp_path_factory) -> pathlib.Path:
+    return _install(tmp_path_factory.mktemp("collection"), COLLECTION)
+
+
+@pytest.fixture(scope="session")
+def collections_with_old_name(tmp_path_factory) -> pathlib.Path:
+    """The collection plus ``git_cgallagher.inventory``, which redirects its old name."""
+    return _install(tmp_path_factory.mktemp("collection_old_name"), COLLECTION, OLD_NAME)
 
 
 @dataclass
@@ -211,7 +223,7 @@ class Controller:
 
     def __post_init__(self) -> None:
         self.db = self.directory / "ais.yml"
-        self.db.write_text(f"plugin: git_cgallagher.inventory.db\nurl: {self.url}\n")
+        self.db.write_text(f"plugin: appalachiancloud.ais.db\nurl: {self.url}\n")
         self.script = self.directory / "plugin.py"
         shutil.copyfile(ROOT / "inventory" / "plugin.py", self.script)
         self.script.chmod(0o755)
@@ -250,7 +262,7 @@ class Controller:
 
     def module(self, name: str, /, *flags: str, ok: bool = True, **args) -> dict:
         """One ad-hoc module call; ``flags`` such as ``--check``. Returns the module's result."""
-        out = self.run("ansible", "localhost", "-i", "localhost,", "-c", "local", "-m", f"git_cgallagher.inventory.{name}", "-a", json.dumps(args), *flags, ok=ok)
+        out = self.run("ansible", "localhost", "-i", "localhost,", "-c", "local", "-m", f"appalachiancloud.ais.{name}", "-a", json.dumps(args), *flags, ok=ok)
         # "localhost | CHANGED => {json}", after whatever else Ansible printed
         return json.loads(out.stdout[out.stdout.index("=> {", out.stdout.index("localhost | ")) + 3 : out.stdout.rindex("}") + 1])
 

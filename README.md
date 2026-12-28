@@ -285,65 +285,65 @@ audited with `source=module`. All support check mode and `--diff`.
 - hosts: localhost
   gather_facts: false
   module_defaults:
-    group/git_cgallagher.inventory.inventory:
+    group/appalachiancloud.ais.inventory:
       url: http://127.0.0.1:8000
       # token: via AIS_TOKEN
   tasks:
     - name: packages accumulate down the tree
-      git_cgallagher.inventory.variable_definition:
+      appalachiancloud.ais.variable_definition:
         name: packages
         merge_strategy: unique_append
 
     - name: A cache group under dc1
-      git_cgallagher.inventory.node:
+      appalachiancloud.ais.node:
         path: all.commercial.prod.dc1.cache
         vars: {redis_port: 6379, packages: [redis]}
         meta: {owner: platform}
 
     - name: A host in it
-      git_cgallagher.inventory.host:
+      appalachiancloud.ais.host:
         name: cache01
         parent_path: all.commercial.prod.dc1.cache
         ansible_host: 10.1.3.11
 
     - name: One variable at a node
-      git_cgallagher.inventory.variable:
+      appalachiancloud.ais.variable:
         path: all.commercial.prod
         key: log_level
         value: error
 
     - name: One role's settings, attached wherever the role appears (one write to change)
-      git_cgallagher.inventory.profile:
+      appalachiancloud.ais.profile:
         name: cache-role
         vars: {redis_maxmemory: 2gb}
         attach: [all.commercial.prod.dc1.cache]
 
     - name: What would a host there see?
-      git_cgallagher.inventory.render_info:
+      appalachiancloud.ais.render_info:
         path: all.commercial.prod.dc1.cache
         facts: {default_ipv4: {address: 10.1.3.99}}
       register: mock
 
-    - git_cgallagher.inventory.node_info:
+    - appalachiancloud.ais.node_info:
         path: all.commercial.prod.dc1
       register: dc1
 
     - name: Patch the cache group first (paths are added; exclusive=true replaces them)
-      git_cgallagher.inventory.tag:
+      appalachiancloud.ais.tag:
         name: patch-wave-1        # the group is patch_wave_1
         paths: [all.commercial.prod.dc1.cache]
 
     - name: Move it to another datacenter (ids change; history keeps the old place)
-      git_cgallagher.inventory.node_move:
+      appalachiancloud.ais.node_move:
         path: all.commercial.prod.dc1.cache
         new_path: all.commercial.lab.dc1.cache
 
     - name: Bulk load (additive; a matching tree is not a change; check mode is a server dry run)
-      git_cgallagher.inventory.import:
+      appalachiancloud.ais.import:
         tree: "{{ lookup('ansible.builtin.file', 'seed.yml') | from_yaml }}"
 
     - name: Retire the group (whole subtree)
-      git_cgallagher.inventory.node:
+      appalachiancloud.ais.node:
         path: all.commercial.lab.dc1.cache
         state: absent
         recursive: true
@@ -356,21 +356,21 @@ Give the tasks of one change the same `change` id (once, in `module_defaults`) a
 - hosts: localhost
   gather_facts: false
   module_defaults:
-    group/git_cgallagher.inventory.inventory:
+    group/appalachiancloud.ais.inventory:
       url: http://127.0.0.1:8000
       change: SRE-1234          # X-AIS-Change on every request; recorded on every revision
   tasks:
     - block:
-        - git_cgallagher.inventory.node_move:
+        - appalachiancloud.ais.node_move:
             path: all.commercial.prod.dc1.cache
             new_path: all.commercial.prod.dc2.cache
-        - git_cgallagher.inventory.variable:
+        - appalachiancloud.ais.variable:
             path: all.commercial.prod.dc2.cache
             key: dns_servers
             value: [10.2.0.2]
       rescue:
         - name: Undo everything SRE-1234 changed, as one revision
-          git_cgallagher.inventory.revert:
+          appalachiancloud.ais.revert:
             revert_change: SRE-1234
             change: SRE-1234-rollback
 ```
@@ -397,8 +397,13 @@ collections:
     type: url
 ```
 
+**Releases up to v0.4.1 have the collection's old name, `git_cgallagher.inventory`**; with them,
+write that wherever this page says `appalachiancloud.ais`. Later releases attach both tarballs:
+`appalachiancloud-ais`, and `git_cgallagher-inventory`, which only redirects the old name so that
+existing playbooks and inventory files keep working. Install both if yours still use it.
+
 From a checkout: `ansible-galaxy collection install
-./collection/ansible_collections/git_cgallagher/inventory` (or point `collections_path` at
+./collection/ansible_collections/appalachiancloud/ais` (or point `collections_path` at
 `collection/`, as `examples/ansible.cfg` does). The collection and the server share a version.
 
 Consumers should run with this in `ansible.cfg`, as `examples/ansible.cfg` does:
@@ -515,7 +520,7 @@ one integration target per module (check mode, real change, idempotent repeat, f
 that CI runs against a live server:
 
 ```bash
-cd collection/ansible_collections/git_cgallagher/inventory
+cd collection/ansible_collections/appalachiancloud/ais
 ../../../../.venv/bin/ansible-test sanity --requirements --python 3.14
 ../../../../.venv/bin/ansible-test units --requirements --python 3.14
 cp tests/integration/integration_config.yml.template tests/integration/integration_config.yml   # url + editor token
@@ -536,7 +541,7 @@ and how to rerun them (`bench/generate.py`, `bench/benchmark.py`).
 |---|---|
 | `server/ais/` | FastAPI app (`api*.py`), models, Alembic `migrations/`, resolver (fold/export/resolve), `tree.py` (tree export in the import format), `restore.py`, `revert.py` (revert engine), `consolidate.py` (moving repeated values up), `render.py`, `snapshots.py`, `auth.py`/`oidc.py`/`locking.py`, importer, CLI |
 | `server/tests/` | fold property tests, export, tree export round trips, auth, writes/locking, render, snapshots, plugin ETag, Ansible parity |
-| `collection/ansible_collections/git_cgallagher/inventory/` | inventory plugin `db`, modules `node`/`host`/`variable`/`variable_definition`/`node_move`/`import`/`revert`/`node_info`/`render_info`, `module_utils/client.py`, unit tests (`tests/unit`), integration targets |
+| `collection/ansible_collections/appalachiancloud/ais/` | inventory plugin `db`, modules `node`/`host`/`variable`/`variable_definition`/`node_move`/`import`/`revert`/`node_info`/`render_info`, `module_utils/client.py`, unit tests (`tests/unit`), integration targets |
 | `inventory/plugin.py` | executable inventory script for `ansible -i plugin.py` (standard library only) |
 | `web/` | React + TypeScript UI (Vite; builds into `server/ais/static`), Playwright smoke in `e2e/` |
 | `examples/` | `seed.yml` tree, `inventory.yml`, `ansible.cfg` |

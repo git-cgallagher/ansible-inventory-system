@@ -18,7 +18,7 @@ and do not expose it beyond a trusted network.
 ## Scope
 
 The server is a FastAPI application that stores inventory in PostgreSQL and serves it to the
-`git_cgallagher.inventory.db` inventory plugin over HTTP. It is designed never to hold secret
+`appalachiancloud.ais.db` inventory plugin over HTTP. It is designed never to hold secret
 values in plaintext: vault-encrypted strings are stored opaque and decrypted only by Ansible on
 the controller. Tokens are shown once at creation and stored only as a SHA-256 hash. The example
 `deploy/compose.yml` uses development-only placeholder credentials.

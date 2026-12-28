@@ -1,18 +1,42 @@
 ---
+# The collection's old name. Everything here redirects to appalachiancloud.ais, which must be
+# installed too. A new module needs no entry: it never had the old name.
 requires_ansible: ">=2.18"
+plugin_routing:
+  inventory:
+    db:
+      redirect: appalachiancloud.ais.db
+  modules:
+    host:
+      redirect: appalachiancloud.ais.host
+    import:
+      redirect: appalachiancloud.ais.import
+    node:
+      redirect: appalachiancloud.ais.node
+    node_info:
+      redirect: appalachiancloud.ais.node_info
+    node_move:
+      redirect: appalachiancloud.ais.node_move
+    profile:
+      redirect: appalachiancloud.ais.profile
+    profile_info:
+      redirect: appalachiancloud.ais.profile_info
+    render_info:
+      redirect: appalachiancloud.ais.render_info
+    revert:
+      redirect: appalachiancloud.ais.revert
+    tag:
+      redirect: appalachiancloud.ais.tag
+    tag_info:
+      redirect: appalachiancloud.ais.tag_info
+    variable:
+      redirect: appalachiancloud.ais.variable
+    variable_definition:
+      redirect: appalachiancloud.ais.variable_definition
+    variable_info:
+      redirect: appalachiancloud.ais.variable_info
 action_groups:
   inventory:
-    - node
-    - node_info
-    - variable
-    - variable_definition
-    - host
-    - render_info
-    - node_move
-    - import
-    - revert
-    - variable_info
-    - tag
-    - tag_info
-    - profile
-    - profile_info
+    - metadata:
+        extend_group:
+          - appalachiancloud.ais.inventory
