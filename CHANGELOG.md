@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- **Server health: `GET /api/v1/system/health`** (admin). Uptime, CPU and memory of the API process,
+  the database's version, uptime and size on disk with its largest tables, free disk space on
+  SQLite, and how far the background history is, each judged `ok`, `warning`, `failed` or
+  `unknown`. It is about the server, not the hosts in the inventory. New dependency: `psutil`. No
+  migration.
+- **`GET /readyz`** (no token) answers 503 when the database does not answer. Point monitors at it:
+  `/healthz` answers `ok` for as long as the process runs, database or not.
+- **The container image has a health check** on `/readyz`, so `docker ps` shows an API that hangs or has
+  lost its database as `unhealthy`. Docker does not restart a container for that.
 - **A complete Swagger page at `/docs`**, linked as "API" in the web UI. Every call has a summary, an
   example body, the fields of its answers and the errors it can give, grouped by what it is about.
   Opened from the web UI it uses your session. Its files come with the UI build, so it needs no
@@ -79,6 +88,8 @@
   collection. The license and its copyright line are unchanged.
 
 ### Fixed
+- **The first request after a PostgreSQL restart was a 500.** The server now tests a pooled connection
+  before using it.
 - **Deletes and moves no longer read the whole tree** to find the nodes below one.
 - **An id or revision too large for the database was a 500.** A node is now a 404, anything else a 422.
 - **`PATCH /nodes/{ref}` that changes nothing** made a revision and an audit row. It now answers

@@ -34,7 +34,7 @@ TAGS = [
     ("Render and export", "What Ansible sees: one host, or the whole inventory."),
     ("Bulk changes", "Many changes in one revision, tree import, and moving repeated values up the tree."),
     ("History", "Revisions, the audit log, host snapshots and undo."),
-    ("System", "Health."),
+    ("System", "Whether the server and its database are well. Not about the hosts in the inventory."),
 ]
 
 DESCRIPTION = """
@@ -80,6 +80,7 @@ _ERRORS = {
     "428": "`If-Match` is missing",
     "429": "Too many failed logins; `Retry-After` says when to try again",
     "501": "Single sign-on is not configured",
+    "503": "The database does not answer",
 }
 
 _CHANGE = {

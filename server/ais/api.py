@@ -2,7 +2,7 @@
 
 Every ``/api/v1`` route needs a bearer token (``ais.auth``); reads need ``viewer``,
 writes ``editor`` (``ais.api_write``), user management ``admin`` (``ais.api_auth``).
-``/healthz`` is open. The web UI (``web/``, built into ``ais/static``) is served at ``/``
+``/healthz`` and ``/readyz`` are open. The web UI (``web/``, built into ``ais/static``) is served at ``/``
 and ``/assets/…``: static files only, no data, so they need no token; every call the UI
 makes goes to ``/api/v1`` with the bearer like any other client.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import os
 import pathlib
 from contextlib import asynccontextmanager
@@ -21,14 +22,15 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ais import __version__
 from ais import apimodels as m
-from ais import api_auth, api_batch, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, openapi, profiles, varsearch
+from ais import api_auth, api_batch, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, health, impact, keycheck, nodemap, nodesearch, oidc, openapi, profiles, varsearch
 from ais.apimodels import MAX_ID, RowId
 from ais.auth import Principal, require
-from ais.db import DbSession, init_db
+from ais.db import DbSession, get_engine, init_db
 from ais.importer import ImportError_, import_tree_report
 from ais.locking import check_precondition, etag
 from ais.models import AuditKey, AuditLog, Node, NodeKind, Revision, Role, VariableDefinition
@@ -69,6 +71,9 @@ app.include_router(oidc.router)
 
 viewer = Depends(require(Role.viewer))
 editor = Depends(require(Role.editor))
+admin = Depends(require(Role.admin))
+
+log = logging.getLogger(__name__)
 
 
 class RenderRequest(BaseModel):
@@ -98,6 +103,25 @@ class ImportRequest(BaseModel):
 def healthz() -> dict[str, Any]:
     # ``oidc`` tells the login page whether to offer single sign-on.
     return {"status": "ok", "version": __version__, "oidc": oidc.configured()}
+
+
+@app.get("/readyz", **op("get_readiness", "Can the server do its work: does the database answer (no token needed)", "System", m.Ready, errors=(503,)))
+def readyz() -> dict[str, Any]:
+    """For monitors and container health checks. `/healthz` only says that the process runs."""
+    try:
+        health.ready(get_engine())
+    except SQLAlchemyError as exc:
+        # The reason names the database's address and user: it goes to the log, not to anyone who asks.
+        log.warning("not ready: %s", exc)
+        raise HTTPException(503, "the database does not answer") from None
+    return {"status": "ok"}
+
+
+@app.get("/api/v1/system/health", **op("get_system_health", "Uptime, CPU, memory, database size and history of the server", "System", m.SystemHealth))
+def system_health(principal: Principal = admin, session: Session = DbSession) -> dict[str, Any]:
+    """The state of the server and its database, read now; not of the hosts in the inventory.
+    When the database is down no token can be checked, so this fails too: ask `/readyz`."""
+    return {"version": __version__, **health.report(session)}
 
 
 # --------------------------------------------------------------------- export

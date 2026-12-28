@@ -7,7 +7,7 @@ import pytest
 
 from conftest import Api
 
-OPEN = {("post", "/api/v1/auth/login"), ("get", "/api/v1/auth/oidc/login"), ("get", "/api/v1/auth/oidc/callback"), ("get", "/healthz")}
+OPEN = {("post", "/api/v1/auth/login"), ("get", "/api/v1/auth/oidc/login"), ("get", "/api/v1/auth/oidc/callback"), ("get", "/healthz"), ("get", "/readyz")}
 ANY_ROLE = {("post", "/api/v1/auth/logout"), ("put", "/api/v1/auth/me/look"), ("post", "/api/v1/tokens"), ("delete", "/api/v1/tokens/{token_id}"), ("post", "/api/v1/render")}
 
 
@@ -39,7 +39,7 @@ def test_roles_on_every_route(server, viewer, editor):
     for method, path in _routes(server):
         if (method, path) in OPEN | ANY_ROLE:
             continue
-        admin_only = path.startswith("/api/v1/users")
+        admin_only = path.startswith(("/api/v1/users", "/api/v1/system"))
         editor_only = method != "get" or path == "/api/v1/audit"
         assert (_call(server, method, path, viewer.token) == 403) is (admin_only or editor_only), (method, path)
         assert (_call(server, method, path, editor.token) == 403) is admin_only, (method, path)

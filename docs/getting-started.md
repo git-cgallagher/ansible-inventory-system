@@ -1330,8 +1330,33 @@ PostgreSQL that allow-lists extensions, allow both before upgrading.
 
 ### Health and size
 
-- `GET /healthz` needs no token and returns `{"status": "ok", "version": …}`. Use it for
-  monitoring.
+- **For monitoring, use `GET /readyz`.** It needs no token and answers 200, or 503 when the
+  database does not answer. Allow it a few seconds: during a full export of 100,000 hosts answers
+  can take half a second. `GET /healthz` only says that the process runs, and its version; it stays
+  `ok` while the database is down.
+- **The API container checks itself** with `/readyz` every 30 seconds, and `docker ps` shows `healthy`
+  or `unhealthy`. Docker does not restart an unhealthy container, so something has to watch that
+  status. The check asks port 8000 inside the container: a command that serves on another port needs
+  its own `healthcheck`.
+- **`GET /api/v1/system/health`** (admin) says how the server and its database are, not the hosts in
+  the inventory:
+
+  ```bash
+  curl -s -H "Authorization: Bearer $AIS_TOKEN" https://inventory.example.com/api/v1/system/health
+  ```
+
+  | Part | Holds |
+  |---|---|
+  | `status`, `checks` | the verdicts (`ok`, `warning`, `failed`, `unknown`) and the worst of them |
+  | `process` | uptime, CPU (percent of one core since the reading before) and memory of the API process |
+  | `database` | version, uptime, size on disk, and each table's size (PostgreSQL) |
+  | `history` | whether the background history task runs, and how far behind it is |
+
+  It warns when memory reaches 90% of the container's limit, when less than 10% of the disk is free,
+  and when the history is more than 10 minutes behind. `unknown` means the server can't see it:
+  memory use has nothing to compare with unless you set a limit (`mem_limit` in Compose), and **the
+  free disk space of a PostgreSQL server is not visible to the API**. Watch that volume, container
+  restarts and out-of-memory kills on the Docker host.
 - Run **one** API process. The login limiter and the history task live in that process, and
   `ais serve` starts exactly one.
 - Measured at 100,000 hosts on PostgreSQL (`docs/scale.md`): a full export takes about 3.5
