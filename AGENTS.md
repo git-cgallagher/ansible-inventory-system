@@ -377,16 +377,17 @@ workflow file (`github.sha`), never from the CI run's `head_sha` once `main` has
 merge, and on every manual run from `main`, that is `main`'s head, which is also the commit the
 gate judges. The `release` job (its `contents: write` unchanged) then checks out exactly the
 commit the gate printed, checks the checkout against it and reads that commit's `galaxy.yml`
-version. When no GitHub release `v<version>` exists, it builds the collection and creates that
-release with the tarball, tagging that commit. **A tag `v<version>` without a release fails the
+version. When no GitHub release `v<version>` exists, it builds the collection and its old name
+(`git_cgallagher/inventory`, below; a different version there fails the run) and creates that
+release with both tarballs, tagging that commit. **A tag `v<version>` without a release fails the
 run**: the job used to build the tag's tree, which the gate never judged (every tag from v0.2.0
 to v0.4.1 has its release). Finish such a release by hand from a checkout of the tag:
-`ansible-galaxy collection build --output-path /tmp/dist` in the collection directory, then
+`ansible-galaxy collection build --output-path /tmp/dist` in both collection directories, then
 `gh release create v<version> /tmp/dist/*.tar.gz --verify-tag --title v<version> --notes '…'`
 (the notes as in `release.yml`). Or delete the tag, and the next release run tags the commit it
 gates. A merge that changes the collection without a bump is a no-op (with a notice). One version
-for everything: `server/pyproject.toml`, `ais.__version__`, `galaxy.yml` and `web/package.json`
-move together, and a release PR bumps all four plus `CHANGELOG.md`. Merge one release PR at a time
+for everything: `server/pyproject.toml`, `ais.__version__`, both `galaxy.yml` and `web/package.json`
+move together, and a release PR bumps all five plus `CHANGELOG.md`. Merge one release PR at a time
 and wait for its `CI` run on `main`, then for the release run that follows it.
 `.github/ci/ci-green-test.sh` tests the gate offline, including the exact command line the gate
 step passes on each trigger (`step_args` in the suite: change it whenever that step's flags
@@ -412,7 +413,7 @@ AIS_TEST_DATABASE_URL=postgresql+psycopg://ais:ais@127.0.0.1:55432/ais_test ../.
 # a throwaway PostgreSQL for that: docker run -d --rm --name ais-pg-test -e POSTGRES_USER=ais -e POSTGRES_PASSWORD=ais \
 #   -e POSTGRES_DB=ais_test -p 127.0.0.1:55432:5432 postgres:16
 # collection (run from the collection dir; the venv's ansible-test accepts --python 3.14):
-cd collection/ansible_collections/git_cgallagher/inventory
+cd collection/ansible_collections/appalachiancloud/ais
 ../../../../.venv/bin/ansible-test sanity --requirements --python 3.14
 ../../../../.venv/bin/ansible-test units --requirements --python 3.14   # tests/unit: module logic against a fake server, no API
 cp tests/integration/integration_config.yml.template tests/integration/integration_config.yml  # url + an EDITOR token of a server holding seed.yml
@@ -578,7 +579,11 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   mode = the server's delete `dry_run`). A structured 409 detail's `message` becomes the task's
   `msg`, its other keys (`nodes`, `hosts`, …) the result's. `doc_fragments/api.py` holds the
   `api` and `api.write` fragments; `meta/runtime.yml` declares the `inventory` action group
-  (`module_defaults: group/git_cgallagher.inventory.inventory`).
+  (`module_defaults: group/appalachiancloud.ais.inventory`).
+- `collection/ansible_collections/git_cgallagher/inventory/` — the collection's name until
+  2026-12-28 (Chris chose the new one), kept as redirects in `meta/runtime.yml` and nothing else.
+  The `plugin` option in `db.py` accepts the old name for it. A new module gets no redirect.
+  `e2e/test_collection.py` runs the old names against a real server.
 - `collection/.../plugins/modules/` — `profile` (`vars`, `purge_vars`, `attach`/`detach` paths
   appended last in a node's list, `state`, `detach_all`) and `profile_info`; `node`, `host`, `variable`, `variable_definition`,
   `tag` (`paths` added, `exclusive` = exactly them, `remove_paths`, `state`; description kept
@@ -744,7 +749,7 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
   `revision_message`); a `key` option needs an explicit `no_log=False`; `author` needs a
   `(@handle)`; every option in the inventory plugin's `DOCUMENTATION` needs a `description`; a
   second attribute of a doc-fragment class is referenced as `ns.coll.fragment.attr`
-  (`git_cgallagher.inventory.api.write`).
+  (`appalachiancloud.ais.api.write`).
 - **ansible-test writes `tests/integration/inventory` and `tests/output/` next to the targets**
   when run locally; both are gitignored, as is `integration_config.yml` (it holds a real token;
   commit only the `.template`).

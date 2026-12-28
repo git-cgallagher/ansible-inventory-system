@@ -1,0 +1,114 @@
+---
+- vars:
+    # find_host looks hosts up by name (GET /nodes?q=&kind=host): these must never be taken for it-web09
+    decoys: [it-web09x, xit-web09, it-web09-old, IT-WEB09]
+  module_defaults:
+    group/appalachiancloud.ais.inventory:
+      url: "{{ ais_url }}"
+      token: "{{ ais_token }}"
+  block:
+    - name: Create in check mode
+      appalachiancloud.ais.host:
+        name: it-web09
+        parent_path: all.commercial.prod.dc1.web
+        ansible_host: 10.1.1.19
+      check_mode: true
+      register: chk
+    - name: Not created
+      appalachiancloud.ais.node_info:
+        path: all.commercial.prod.dc1.web.it-web09
+      register: none_yet
+    - name: Create
+      appalachiancloud.ais.host:
+        name: it-web09
+        parent_path: all.commercial.prod.dc1.web
+        ansible_host: 10.1.1.19
+        ansible_port: 2222
+        vars: {packages: [tcpdump]}
+      register: created
+    - name: Create again
+      appalachiancloud.ais.host:
+        name: it-web09
+        parent_path: all.commercial.prod.dc1.web
+        ansible_host: 10.1.1.19
+        ansible_port: 2222
+        vars: {packages: [tcpdump]}
+      register: again
+    - name: Decoys whose names start with, contain or case-fold to it-web09, in a group that sorts first
+      appalachiancloud.ais.host:
+        name: "{{ item }}"
+        parent_path: all.commercial.lab.dc1.web
+      loop: "{{ decoys }}"
+    - name: Converge without parent_path (found by name)
+      appalachiancloud.ais.host:
+        name: it-web09
+        ansible_user: deploy
+      register: conv
+    - name: It renders through the whole chain
+      appalachiancloud.ais.render_info:
+        host: it-web09
+      register: rendered
+    - name: Failure - exists under another parent
+      appalachiancloud.ais.host:
+        name: it-web09
+        parent_path: all.commercial.lab.dc1.web
+      register: elsewhere
+      ignore_errors: true
+    - name: Failure - new host without parent_path
+      appalachiancloud.ais.host:
+        name: it-nowhere
+      register: nowhere
+      ignore_errors: true
+    - name: Failure - duplicate host name under another group (server refuses)
+      appalachiancloud.ais.node:
+        path: all.commercial.lab.dc1.web.it-web09
+        kind: host
+      register: dup
+      ignore_errors: true
+    - name: Delete in check mode
+      appalachiancloud.ais.host:
+        name: it-web09
+        state: absent
+      check_mode: true
+      register: rm_chk
+    - name: Delete
+      appalachiancloud.ais.host:
+        name: it-web09
+        state: absent
+      register: rm
+    - name: Delete again
+      appalachiancloud.ais.host:
+        name: it-web09
+        state: absent
+      register: rm2
+    - name: The decoys are untouched
+      appalachiancloud.ais.node_info:
+        path: "all.commercial.lab.dc1.web.{{ item }}"
+      loop: "{{ decoys }}"
+      register: decoys_after
+    - ansible.builtin.assert:
+        that:
+          - chk is changed and not none_yet.exists
+          - chk.impact.added == 1 and chk.impact.hosts[0].host == 'it-web09'
+          - created is changed and created.host.kind == 'host' and created.host.vars.ansible_port == 2222
+          - again is not changed
+          - conv is changed and conv.host.vars.ansible_user == 'deploy' and conv.host.vars.ansible_host == '10.1.1.19'
+          - conv.host.path == 'all.commercial.prod.dc1.web.it-web09'
+          - decoys_after.results | map(attribute='exists') | list == [true] * (decoys | length)
+          - decoys_after.results | map(attribute='node.vars') | map('length') | list == [0] * (decoys | length)
+          - rendered.resolved.http_port == 8080 and 'tcpdump' in rendered.resolved.packages and 'nginx' in rendered.resolved.packages
+          - elsewhere is failed and 'already exists at' in elsewhere.msg
+          - nowhere is failed and 'parent_path is required' in nowhere.msg
+          - dup is failed and dup.status == 409 and 'duplicate host' in dup.msg
+          - rm_chk is changed and rm is changed and rm2 is not changed
+  always:
+    - name: Cleanup
+      appalachiancloud.ais.host:
+        name: it-web09
+        state: absent
+    - name: Cleanup decoys
+      appalachiancloud.ais.host:
+        name: "{{ item }}"
+        parent_path: all.commercial.lab.dc1.web
+        state: absent
+      loop: "{{ decoys }}"
