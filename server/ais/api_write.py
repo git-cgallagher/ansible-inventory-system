@@ -16,7 +16,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ais import apimodels as m
@@ -29,7 +29,7 @@ from ais.audit import current_source
 from ais.locking import IfMatch, begin_write, check_precondition, etag, lock_for_write
 from ais.models import PATH_SEP, MergeStrategy, Node, NodeKind, NodeVariable, ProfileAttachment, Revision, Role, TagMember, VariableDefinition, close_row
 from ais.openapi import op
-from ais.resolver import build_export, current_revision, load_snapshot
+from ais.resolver import _under, build_export, current_revision, load_snapshot
 from ais.restore import RestoreError, restore_subtree
 
 router = APIRouter(prefix="/api/v1")
@@ -87,8 +87,7 @@ def get_live_node(session: Session, ref: str | int) -> Node:
 
 def live_subtree(session: Session, node: Node) -> list[Node]:
     """``node`` and every live descendant, shallowest first."""
-    prefix = node.path + PATH_SEP
-    rows = [n for n in session.scalars(select(Node).where(Node.deleted_rev.is_(None))) if n.path == node.path or n.path.startswith(prefix)]
+    rows = session.scalars(select(Node).where(Node.deleted_rev.is_(None), or_(Node.id == node.id, _under(session, node.path))))
     return sorted(rows, key=lambda n: (n.depth, n.path))
 
 
@@ -266,34 +265,7 @@ def create_node(
         raise HTTPException(422, "exactly one of parent_id or parent_path is required")
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"create node {req.name}")
     parent = _resolve_parent(session, req.parent_id, req.parent_path)
-    kind = req.kind or infer_kind(parent.depth + 1, None)
-    path = f"{parent.path}{PATH_SEP}{req.name}"
-    try:
-        check_name(req.name)
-        check_kind(parent, kind)
-        check_position(path, parent.depth + 1)
-    except ImportError_ as exc:
-        raise HTTPException(422, str(exc)) from exc
-    if kind is NodeKind.host and req.inventory_name:
-        raise HTTPException(422, "hosts have no inventory_name")
-    if live_node_by_path(session, path) is not None:
-        raise HTTPException(409, f"node {path} already exists")
-    for key, value in req.vars.items():
-        _check_value(session, key, value, path)
-    node = Node(
-        parent_id=parent.id,
-        kind=kind,
-        name=req.name,
-        path=path,
-        depth=parent.depth + 1,
-        inventory_name=req.inventory_name,
-        meta=req.meta,
-        created_rev=rev.id,
-    )
-    session.add(node)
-    session.flush()
-    for key, value in req.vars.items():
-        _set_var(session, node, key, value, rev)
+    node = make_node(session, rev, parent, req.name, req.kind, inventory_name=req.inventory_name, meta=req.meta, values=req.vars)
     check_export(session)
     keys = review_keys(session, rev)
     out = node_out(node, req.vars)
@@ -301,6 +273,43 @@ def create_node(
         return preview_answer(session, response, preview, rev.id, {"node": phantom(out), **keys})
     _audit(session, principal, rev, "node.create", "node", node.id, None, out)
     return answer(session, response, rev, None, {"node": out, **keys})
+
+
+def make_node(
+    session: Session, rev: Revision, parent: Node, name: str, kind: NodeKind | None, *, inventory_name: str | None, meta: dict[str, Any], values: dict[str, Any]
+) -> Node:
+    """Create ``name`` below ``parent`` under ``rev``, with its own variables. Refuses (422/409) a
+    bad name, kind or value, a node that would be too deep and a taken path. Shared by
+    ``POST /nodes`` and ``POST /batch``; the caller runs ``check_export`` and ``review_keys``."""
+    kind = kind or infer_kind(parent.depth + 1, None)
+    path = f"{parent.path}{PATH_SEP}{name}"
+    try:
+        check_name(name)
+        check_kind(parent, kind)
+        check_position(path, parent.depth + 1)
+    except ImportError_ as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if kind is NodeKind.host and inventory_name:
+        raise HTTPException(422, "hosts have no inventory_name")
+    if live_node_by_path(session, path) is not None:
+        raise HTTPException(409, f"node {path} already exists")
+    for key, value in values.items():
+        _check_value(session, key, value, path)
+    node = Node(
+        parent_id=parent.id,
+        kind=kind,
+        name=name,
+        path=path,
+        depth=parent.depth + 1,
+        inventory_name=inventory_name,
+        meta=meta,
+        created_rev=rev.id,
+    )
+    session.add(node)
+    session.flush()
+    for key, value in values.items():
+        _set_var(session, node, key, value, rev)
+    return node
 
 
 @router.patch("/nodes/{ref}", **op("update_node", "Change a node's inventory name or meta", "Nodes", m.NodeWritten))

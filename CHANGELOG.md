@@ -9,6 +9,11 @@
   internet access (without a UI build it still loads them from a CDN).
 - **`/openapi.json` describes every answer and error**, so generated clients are typed. Before, no
   answer had fields and 422 was the only error. The `X-AIS-Change` header is in it too.
+- **Many changes in one call: `POST /api/v1/batch`** (editor, `If-Match`, `dry_run`). Up to 1,000
+  operations (create, update and delete nodes, set and unset variables, tag and untag nodes), named
+  by path and applied in order: all of them or none, as one revision that one revert undoes. The
+  preview lists every host the whole batch changes, and a refusal names the operation. On 100,000
+  hosts, 1,000 new hosts take 12 s; one single write takes 7 s on the same machine. No migration.
 - **A node's path works in every URL that took only its id**: `PATCH` and `DELETE /nodes/{ref}`, and
   its `/move`, `/children`, `/vars/{key}` and `/profiles`. Ids still work.
 - **Consolidation: move a repeated variable up the tree.** The new Consolidate page lists values
@@ -71,6 +76,7 @@
 - **The server needs FastAPI 0.121 or newer** (was 0.115), for the first fix below.
 
 ### Fixed
+- **Deletes and moves no longer read the whole tree** to find the nodes below one.
 - **An id or revision too large for the database was a 500.** A node is now a 404, anything else a 422.
 - **`PATCH /nodes/{ref}` that changes nothing** made a revision and an audit row. It now answers
   `changed: false`, like the other writes.

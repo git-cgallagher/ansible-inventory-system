@@ -201,7 +201,18 @@ def _consolidate(c, rev):
     return c.post("/api/v1/consolidations", json={"key": "dns_domain", "target": EAST.rpartition(".")[0]}, if_match=rev)
 
 
+def _batch(c, rev):
+    operations = [
+        {"op": "delete_node", "path": POD, "recursive": True},
+        {"op": "create_node", "path": f"{EAST}.batched", "vars": {"batched_key": 1}},
+        {"op": "set_variable", "path": EAST, "key": "batched_key", "value": 2},
+        {"op": "tag_nodes", "tag": "batched", "paths": [f"{EAST}.batched"]},
+    ]
+    return c.post("/api/v1/batch", json={"operations": operations}, if_match=rev)
+
+
 KINDS: dict[str, Callable] = {
+    "batch": _batch,
     "variable.set new key": _var_new,
     "variable.set changed value": _var_change,
     "variable.unset": _var_unset,

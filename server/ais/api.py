@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from ais import __version__
 from ais import apimodels as m
-from ais import api_auth, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, openapi, profiles, varsearch
+from ais import api_auth, api_batch, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, openapi, profiles, varsearch
 from ais.apimodels import MAX_ID, RowId
 from ais.auth import Principal, require
 from ais.db import DbSession, init_db
@@ -60,6 +60,7 @@ if oidc.configured():  # the OIDC login flow keeps its state in a signed cookie
 app.add_middleware(audit.RequestIdMiddleware)
 app.include_router(api_auth.router)
 app.include_router(api_write.router)
+app.include_router(api_batch.router)
 app.include_router(api_tags.router)
 app.include_router(api_profiles.router)
 app.include_router(api_revert.router)
@@ -505,7 +506,7 @@ def diff_(
 # --------------------------------------------------------------------- import
 
 
-@app.post("/api/v1/import", **op("import_tree", "Import a tree: add nodes and set many variables at once", "Import and tidy up", m.ImportResult, ok=(200, 201)))
+@app.post("/api/v1/import", **op("import_tree", "Import a tree: add nodes and set many variables at once", "Bulk changes", m.ImportResult, ok=(200, 201)))
 def import_(
     req: ImportRequest,
     response: Response,

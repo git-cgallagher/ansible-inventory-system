@@ -374,7 +374,7 @@ class _Ctx:
     operations: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     keys: set[str] = field(default_factory=set)
-    restored: set[tuple[Any, str]] = field(default_factory=set)  # (the reverted delete's revision, path) of nodes brought back
+    deletes: dict[Any, list[tuple[int, str]]] = field(default_factory=dict)  # by reverted revision: (audit row id, path) of its deletes
     reverting: int = 0
 
     def emit(self, action: str, target_type: str, target_id: Any, before: Any, after: Any, summary: str, keys: list[str] | None = None) -> None:
@@ -474,18 +474,19 @@ def _restore(ctx: _Ctx, row: AuditLog, path: str) -> None:
     from ais.api_write import live_vars, node_out
 
     session = ctx.session
-    if (row.revision, path) in ctx.restored:
-        # One revision (itself a revert) deleted this node and then a node above it, whose
-        # restore, as of the revision before, has just brought this one back with it.
-        return
+    # One revision (a batch, or itself a revert) may have deleted nodes below this one first, and
+    # so may have put their host names elsewhere. Their own rows, undone after this one, bring them back.
+    if row.revision not in ctx.deletes:
+        found = session.execute(select(AuditLog.id, AuditLog.before).where(AuditLog.revision == row.revision, AuditLog.action == "node.delete"))
+        ctx.deletes[row.revision] = [(i, (before or {}).get("path", "")) for i, before in found]
+    without = [p for i, p in ctx.deletes[row.revision] if i < row.id and p.startswith(path + PATH_SEP)]
     as_of = session.scalar(select(Revision.id).where(Revision.id < row.revision).order_by(Revision.id.desc()).limit(1))
     try:
-        result = restore_subtree(session, path, as_of, actor=ctx.actor, source=ctx.source, rev=ctx.rev)
+        result = restore_subtree(session, path, as_of, actor=ctx.actor, source=ctx.source, rev=ctx.rev, without=without)
     except RestoreError as exc:
         raise _blocked(ctx, row, str(exc), exc.status) from exc
     except ImportError_ as exc:
         raise _blocked(ctx, row, str(exc), 422) from exc
-    ctx.restored.update((row.revision, m["path"]) for m in result.restored)
     root = session.get(Node, result.restored[0]["id"])
     out = node_out(root, live_vars(session, root.id))  # type: ignore[arg-type]
     ctx.emit(
