@@ -398,6 +398,10 @@ def test_find_lists_the_variables_whose_name_contains_the_text(deep, viewer, edi
     assert out["keys"] == [{"key": "drv", "strategy": "replace", "declared": True, "nodes": 4, "values": ["550.90", "560.35", 550.9], "values_total": 3}]
     assert [k["key"] for k in _find(viewer, "g")["keys"]] == ["cfg", "pkgs"]
     assert _find(viewer, "g", limit=1, offset=1)["keys"][0]["key"] == "pkgs"
+    r = editor.put("/api/v1/nodes/all.b2/vars/a_drv", json={"value": 1}, if_match=current_rev(editor))
+    assert r.status_code == 200, r.text
+    assert [k["key"] for k in _find(viewer, "drv")["keys"]] == ["drv", "a_drv"]  # the name itself first
+    r = editor.delete("/api/v1/nodes/all.b2/vars/a_drv", if_match=current_rev(editor))
     # "_" and "%" are characters of the name, not wildcards
     assert _find(viewer, "_")["total"] == _find(viewer, "%")["total"] == 0
     assert anon.get("/api/v1/vars/find", params={"q": "d"}).status_code == 401

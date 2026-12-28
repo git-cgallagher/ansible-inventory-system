@@ -376,7 +376,7 @@ def vars_find(
     session: Session = DbSession,
 ) -> dict[str, Any]:
     """Which variables have this text in their name? Each with how many nodes set it and its most
-    common values, by name. Ask `/vars` and `/vars/hosts` about one of them."""
+    common values: the variable of exactly that name first, then by name. Ask `/vars` and `/vars/hosts` about one of them."""
     _check_revision(session, revision)
     wanted = varsearch.parse_value(value, match is Match.contains)
     try:

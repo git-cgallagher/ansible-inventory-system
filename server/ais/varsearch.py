@@ -287,7 +287,8 @@ def find_keys(
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """The variables whose name contains ``q`` (ignoring case), by name. ``KeyError`` for an
+    """The variables whose name contains ``q`` (ignoring case): the one named exactly
+    ``q`` first, then by name. ``KeyError`` for an
     unknown subtree.
 
     Each item: ``key``, ``strategy``, ``declared``, ``nodes`` (``where_set``'s ``total`` for the
@@ -336,7 +337,7 @@ def find_keys(
     out: dict[str, Any] = {"revision": rev, "q": q, "subtree": subtree}
     if wanted.given:
         out["value"] = wanted.value
-    names = sorted(found)
+    names = sorted(found, key=lambda k: (k != q, k))  # first, so a page never leaves out the name itself
     return {
         **out,
         "total": len(names),
