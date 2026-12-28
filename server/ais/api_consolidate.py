@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ais import apimodels as m
 from ais import consolidate
 from ais.api_write import _audit, _check_value, _var_target, answer, begin, review_keys
 from ais.auth import Principal, require
@@ -23,10 +24,11 @@ from ais.db import DbSession
 from ais.importer import live_node_by_path
 from ais.locking import IfMatch
 from ais.models import Node, NodeVariable, Role
+from ais.openapi import op
 from ais.resolver import key_error_message
 from ais.varsearch import NO_VALUE, Wanted, canonical, parse_value
 
-router = APIRouter(prefix="/api/v1", tags=["consolidate"])
+router = APIRouter(prefix="/api/v1")
 viewer = Depends(require(Role.viewer))
 editor = Depends(require(Role.editor))
 
@@ -40,7 +42,7 @@ def _plan(session: Session, key: str, target: str, wanted: Wanted) -> consolidat
         raise HTTPException(422, str(exc)) from exc
 
 
-@router.get("/consolidations")
+@router.get("/consolidations", **op("list_consolidations", "Find repeated values that one node could set once", "Import and tidy up", m.Suggestions))
 def list_suggestions(
     key: str | None = Query(None, description="Only this variable"),
     subtree: str | None = Query(None, description="Only targets at or below this node"),
@@ -57,7 +59,7 @@ def list_suggestions(
         raise HTTPException(404, key_error_message(exc)) from exc
 
 
-@router.get("/consolidations/plan")
+@router.get("/consolidations/plan", **op("plan_consolidation", "What moving a value up would do", "Import and tidy up", m.ConsolidatePlan))
 def show_plan(
     key: str = Query(min_length=1),
     target: str = Query(description="Path of the node to move the value up to"),
@@ -78,7 +80,7 @@ class Override(BaseModel):
 
 
 class Consolidate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"key": "timezone", "target": "all.commercial.prod", "dry_run": True}]})
 
     key: str = Field(min_length=1, max_length=255)
     target: str = Field(description="Path of the node to move the value up to")
@@ -113,7 +115,7 @@ def _override_nodes(session: Session, plan: consolidate.Plan, overrides: list[Ov
     return out
 
 
-@router.post("/consolidations")
+@router.post("/consolidations", **op("consolidate", "Move a repeated value up the tree", "Import and tidy up", m.Consolidated))
 def move_up(
     req: Consolidate,
     response: Response,

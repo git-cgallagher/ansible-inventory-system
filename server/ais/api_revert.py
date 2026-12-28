@@ -16,21 +16,24 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from ais import apimodels as m
 from ais import audit
+from ais.apimodels import RowId
 from ais.api_write import check_export, lock_preview, review_keys
 from ais.auth import Principal, require
 from ais.db import DbSession
 from ais.locking import IfMatch, check_precondition, etag
 from ais.models import Role
+from ais.openapi import op
 from ais.resolver import current_revision
 from ais.revert import RevertError, revert, revisions_of_change
 
-router = APIRouter(prefix="/api/v1", tags=["revert"])
+router = APIRouter(prefix="/api/v1")
 editor = Depends(require(Role.editor))
 
 
 class RevertRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"dry_run": True}]})
 
     force: bool = Field(default=False, description="Revert even though later revisions changed the same things (refused with 409 otherwise)")
     dry_run: bool = Field(default=False, description="Report the inverse operations and their impact on the hosts; write nothing (no If-Match needed; one that is sent must be current)")
@@ -75,9 +78,9 @@ def _run(
     return {"revision": result.revision.id, "changed": True, "dry_run": False, **body}
 
 
-@router.post("/revisions/{revision_id}/revert")
+@router.post("/revisions/{revision_id}/revert", **op("revert_revision", "Undo one revision", "History", m.Reverted, ok=(200, 201)))
 def revert_revision(
-    revision_id: int,
+    revision_id: RowId,
     req: RevertRequest,
     response: Response,
     if_match: str | None = IfMatch(),
@@ -93,7 +96,7 @@ def revert_revision(
     return _run(session, response, principal, if_match, req, [revision_id])
 
 
-@router.post("/changes/{change}/revert")
+@router.post("/changes/{change}/revert", **op("revert_change", "Undo everything written under a change id", "History", m.Reverted, ok=(200, 201)))
 def revert_change(
     response: Response,
     req: RevertRequest,

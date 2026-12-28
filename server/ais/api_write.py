@@ -12,24 +12,27 @@ reopens it under new ids (``POST /nodes/{id}/move``).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ais import apimodels as m
 from ais import audit, impact, keycheck, profiles, schema
+from ais.apimodels import MAX_ID, RowId
 from ais.auth import Principal, require
 from ais.db import DbSession
 from ais.importer import ImportError_, check_kind, check_name, check_position, definition_doc, infer_kind, live_node_by_path
 from ais.audit import current_source
 from ais.locking import IfMatch, begin_write, check_precondition, etag, lock_for_write
 from ais.models import PATH_SEP, MergeStrategy, Node, NodeKind, NodeVariable, ProfileAttachment, Revision, Role, TagMember, VariableDefinition, close_row
+from ais.openapi import op
 from ais.resolver import build_export, current_revision, load_snapshot
 from ais.restore import RestoreError, restore_subtree
 
-router = APIRouter(prefix="/api/v1", tags=["write"])
+router = APIRouter(prefix="/api/v1")
 editor = Depends(require(Role.editor))
 
 
@@ -59,10 +62,26 @@ def live_vars(session: Session, node_id: int) -> dict[str, Any]:
     return {r.key: r.value for r in rows}
 
 
-def get_live_node(session: Session, node_id: int) -> Node:
-    node = session.get(Node, node_id)
+NodeRef = Annotated[str, Path(description="A node's path, such as all.commercial.prod, or its id", examples=["all.commercial.prod"])]
+
+
+def node_id_of(ref: str) -> int | None:
+    """The id in a ``NodeRef``, or None when it is a path (paths start with ``all``)."""
+    return int(ref) if ref.isascii() and ref.isdigit() and len(ref) <= 19 else None  # 19 digits: MAX_ID
+
+
+def find_node(session: Session, ref: str) -> Node | None:
+    """The node ``ref`` names: any row by id (deleted ones too), a live one by path."""
+    node_id = node_id_of(ref)
+    if node_id is None:
+        return live_node_by_path(session, ref)
+    return session.get(Node, node_id) if node_id <= MAX_ID else None
+
+
+def get_live_node(session: Session, ref: str | int) -> Node:
+    node = find_node(session, str(ref))
     if node is None or node.deleted_rev is not None:
-        raise HTTPException(404, f"node {node_id} does not exist")
+        raise HTTPException(404, f"node {ref} does not exist")
     return node
 
 
@@ -200,9 +219,9 @@ def _resolve_parent(session: Session, parent_id: int | None, parent_path: str | 
 
 
 class NodeCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"parent_path": "all.commercial.prod.dc1.web", "name": "web09", "kind": "host", "vars": {"ansible_host": "192.0.2.9"}}]})
 
-    parent_id: int | None = None
+    parent_id: RowId | None = None
     parent_path: str | None = Field(default=None, description="Alternative to parent_id, e.g. all.commercial.prod")
     name: str = Field(max_length=255)
     kind: NodeKind | None = Field(default=None, description="Inferred from depth when omitted")
@@ -215,7 +234,7 @@ class NodeCreate(BaseModel):
 class NodePatch(BaseModel):
     """Only non-temporal metadata; renames and moves go through ``move``."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"meta": {"asset": "A-1042"}}]})
 
     inventory_name: str | None = None
     clear_inventory_name: bool = False
@@ -226,15 +245,15 @@ class NodePatch(BaseModel):
 class NodeMove(BaseModel):
     """New parent (``parent_id`` or ``parent_path``), new ``name``, or both."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"parent_path": "all.commercial.lab.dc1"}]})
 
-    parent_id: int | None = None
+    parent_id: RowId | None = None
     parent_path: str | None = None
     name: str | None = Field(default=None, max_length=255)
     message: str | None = None
 
 
-@router.post("/nodes", status_code=201)
+@router.post("/nodes", status_code=201, **op("create_node", "Create a group or host", "Nodes", m.NodeWritten, ok=(200, 201)))
 def create_node(
     req: NodeCreate,
     response: Response,
@@ -284,9 +303,9 @@ def create_node(
     return answer(session, response, rev, None, {"node": out, **keys})
 
 
-@router.patch("/nodes/{node_id}")
+@router.patch("/nodes/{ref}", **op("update_node", "Change a node's inventory name or meta", "Nodes", m.NodeWritten))
 def patch_node(
-    node_id: int,
+    ref: NodeRef,
     req: NodePatch,
     response: Response,
     dry_run: bool = Query(False, description=DRY_RUN),
@@ -294,15 +313,20 @@ def patch_node(
     principal: Principal = editor,
     session: Session = DbSession,
 ) -> dict[str, Any]:
-    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"patch node {node_id}")
-    node = get_live_node(session, node_id)
+    """``meta`` replaces the whole object. Nothing to change answers ``changed: false`` without
+    a revision, like the idempotent PUTs."""
+    node = get_live_node(session, ref)
     if node.kind is NodeKind.host and req.inventory_name:
         raise HTTPException(422, "hosts have no inventory_name")
+    name = None if req.clear_inventory_name else node.inventory_name if req.inventory_name is None else req.inventory_name
+    if name == node.inventory_name and (req.meta is None or schema.same_value(node.meta or {}, req.meta)):
+        return unchanged(response, session, dry_run, {"node": node_out(node, live_vars(session, node.id))})
+    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"patch node {ref}")
+    session.refresh(node)  # another write may have landed before the lock
+    if node.deleted_rev is not None:
+        raise HTTPException(404, f"node {ref} does not exist")
     before = node_out(node)
-    if req.clear_inventory_name:
-        node.inventory_name = None
-    elif req.inventory_name is not None:
-        node.inventory_name = req.inventory_name
+    node.inventory_name = name
     if req.meta is not None:
         node.meta = req.meta
     session.flush()
@@ -312,9 +336,9 @@ def patch_node(
     return answer(session, response, rev, preview, {"node": out})
 
 
-@router.post("/nodes/{node_id}/move")
+@router.post("/nodes/{ref}/move", **op("move_node", "Move or rename a node with everything below it", "Nodes", m.NodeMoved))
 def move_node(
-    node_id: int,
+    ref: NodeRef,
     req: NodeMove,
     response: Response,
     dry_run: bool = Query(False, description=DRY_RUN),
@@ -333,8 +357,8 @@ def move_node(
         raise HTTPException(422, "give parent_id or parent_path, not both")
     if req.parent_id is None and req.parent_path is None and req.name is None:
         raise HTTPException(422, "nothing to do: give a new parent, a new name, or both")
-    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"move node {node_id}")
-    node = get_live_node(session, node_id)
+    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=req.message or f"move node {ref}")
+    node = get_live_node(session, ref)
     if node.kind is NodeKind.all:
         raise HTTPException(422, "the root cannot be moved or renamed")
     if req.parent_id is None and req.parent_path is None:
@@ -456,9 +480,9 @@ def _delete_guard(node: Node, subtree: list[Node], recursive: bool, expect_count
         )
 
 
-@router.delete("/nodes/{node_id}")
+@router.delete("/nodes/{ref}", **op("delete_node", "Delete a node and everything below it", "Nodes", m.NodeDeleted))
 def delete_node(
-    node_id: int,
+    ref: NodeRef,
     response: Response,
     recursive: bool = Query(False, description="Confirm deleting a node that has descendants (the whole subtree goes)"),
     expect_count: int | None = Query(None, ge=1, description="Confirm by size: must equal the number of nodes deleted, the node included"),
@@ -470,8 +494,8 @@ def delete_node(
     """Delete a node and its subtree (closed under one revision; earlier revisions keep them,
     and ``POST /nodes/restore`` brings them back). A node with live descendants is refused
     (409, with the counts) unless ``recursive`` or a matching ``expect_count`` confirms it."""
-    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"delete node {node_id}")
-    node = get_live_node(session, node_id)
+    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"delete node {ref}")
+    node = get_live_node(session, ref)
     if node.kind is NodeKind.all:
         raise HTTPException(422, "the root cannot be deleted")
     subtree = live_subtree(session, node)
@@ -500,15 +524,15 @@ def delete_subtree(session: Session, rev: Revision, node: Node, subtree: list[No
 
 
 class NodeRestore(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"path": "all.commercial.prod.dc1", "dry_run": True}]})
 
     path: str = Field(description="Path of the deleted subtree, e.g. all.commercial.prod.dc1")
-    revision: int | None = Field(default=None, description="Restore it as it was at this revision (default: the last one before its latest delete)")
+    revision: RowId | None = Field(default=None, description="Restore it as it was at this revision (default: the last one before its latest delete)")
     dry_run: bool = Field(default=False, description="Report what the restore would bring back, write nothing (no If-Match needed)")
     message: str | None = None
 
 
-@router.post("/nodes/restore")
+@router.post("/nodes/restore", **op("restore_node", "Bring a deleted node back", "Nodes", m.NodeRestored, ok=(200, 201)))
 def restore_node(
     req: NodeRestore,
     response: Response,
@@ -562,7 +586,7 @@ def restore_node(
 
 
 class VarPut(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"value": "UTC", "message": "SRE-1234 set the time zone"}]})
 
     value: Any
     message: str | None = None
@@ -572,9 +596,9 @@ def _var_target(node: Node, key: str) -> str:
     return f"{node.id}/{key}"
 
 
-@router.put("/nodes/{node_id}/vars/{key}")
+@router.put("/nodes/{ref}/vars/{key}", **op("set_node_variable", "Set a variable on a node", "Variables", m.VarWritten))
 def put_var(
-    node_id: int,
+    ref: NodeRef,
     key: str,
     req: VarPut,
     response: Response,
@@ -587,7 +611,7 @@ def put_var(
         raise HTTPException(422, "invalid key")
     # No-op check happens before the precondition so idempotent re-runs (modules)
     # never need a new revision; a real change still needs a fresh If-Match.
-    node = get_live_node(session, node_id)
+    node = get_live_node(session, ref)
     current = live_vars(session, node.id)
     if key in current and schema.same_value(current[key], req.value):
         return unchanged(response, session, dry_run, {"node_id": node.id, "key": key, "value": req.value})
@@ -602,9 +626,9 @@ def put_var(
     return answer(session, response, rev, preview, {"node_id": node.id, "key": key, "value": req.value, **keys})
 
 
-@router.delete("/nodes/{node_id}/vars/{key}")
+@router.delete("/nodes/{ref}/vars/{key}", **op("unset_node_variable", "Remove a variable from a node", "Variables", m.VarDeleted))
 def delete_var(
-    node_id: int,
+    ref: NodeRef,
     key: str,
     response: Response,
     dry_run: bool = Query(False, description=DRY_RUN),
@@ -612,8 +636,8 @@ def delete_var(
     principal: Principal = editor,
     session: Session = DbSession,
 ) -> dict[str, Any]:
-    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"unset {key} on node {node_id}")
-    node = get_live_node(session, node_id)
+    rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=f"unset {key} on node {ref}")
+    node = get_live_node(session, ref)
     current = session.scalar(
         select(NodeVariable).where(NodeVariable.node_id == node.id, NodeVariable.key == key, NodeVariable.deleted_rev.is_(None))
     )
@@ -629,7 +653,7 @@ def delete_var(
 
 
 class DefinitionPut(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"merge_strategy": "append", "description": "Packages on every host", "json_schema": {"type": "array", "items": {"type": "string"}}}]})
 
     merge_strategy: MergeStrategy = MergeStrategy.replace
     description: str | None = None
@@ -641,7 +665,7 @@ def definition_out(d: VariableDefinition) -> dict[str, Any]:
     return definition_doc(d)  # type: ignore[return-value]
 
 
-@router.put("/variables/{name}")
+@router.put("/variables/{name}", **op("set_definition", "Declare a variable: how it merges and what it may hold", "Variables", m.DefinitionWritten))
 def put_definition(
     name: str,
     req: DefinitionPut,
@@ -690,7 +714,7 @@ def set_definition(session: Session, name: str, wanted: dict[str, Any] | None) -
     return definition_out(definition)
 
 
-@router.delete("/variables/{name}")
+@router.delete("/variables/{name}", **op("delete_definition", "Remove a variable's definition (its values stay)", "Variables", m.NameDeleted))
 def delete_definition(
     name: str,
     response: Response,

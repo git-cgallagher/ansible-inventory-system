@@ -11,13 +11,16 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ais import apimodels as m
 from ais import audit, auth
+from ais.apimodels import RowId
 from ais.auth import Principal, current_principal, require
 from ais.db import DbSession
 from ais.models import ApiToken, Role, User
+from ais.openapi import op
 from ais.ratelimit import login_limiter
 
-router = APIRouter(prefix="/api/v1", tags=["auth"])
+router = APIRouter(prefix="/api/v1")
 
 
 def _token_out(t: ApiToken) -> dict[str, Any]:
@@ -55,7 +58,7 @@ class LoginRequest(BaseModel):
     password: str
 
 
-@router.post("/auth/login")
+@router.post("/auth/login", **op("login", "Log in with e-mail and password", "Sign in", m.SessionOut, errors=(401, 429)))
 def login(req: LoginRequest, request: Request, session: Session = DbSession) -> Any:
     email = req.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
@@ -77,14 +80,14 @@ def login(req: LoginRequest, request: Request, session: Session = DbSession) -> 
     return {"token": plaintext, "expires_at": row.expires_at, "role": user.role.value, "email": user.email}
 
 
-@router.post("/auth/logout", status_code=204)
+@router.post("/auth/logout", status_code=204, **op("logout", "Log out (revokes the token this call uses)", "Sign in"))
 def logout(principal: Principal = Depends(current_principal), session: Session = DbSession) -> None:
     if principal.token is not None and principal.token.revoked_at is None:
         principal.token.revoked_at = auth._now()
         audit.record(session, actor=principal.actor, action="logout", target_type="token", target_id=principal.token.id, before=_token_out(principal.token), source="login")
 
 
-@router.get("/auth/me")
+@router.get("/auth/me", **op("get_me", "Who am I, and what may this token do", "Sign in", m.Me))
 def me(principal: Principal = Depends(current_principal)) -> dict[str, Any]:
     return {"user": _user_out(principal.user), "role": principal.role.value, "token": _token_out(principal.token) if principal.token else None, "look": principal.user.look}
 
@@ -118,7 +121,7 @@ class Look(BaseModel):
         return self
 
 
-@router.put("/auth/me/look")
+@router.put("/auth/me/look", **op("set_look", "Set how the web UI looks for me", "Sign in", m.LookOut))
 def put_look(req: Look, principal: Principal = Depends(current_principal), session: Session = DbSession) -> dict[str, Any]:
     """Replace the caller's own look. Account data, not inventory: any role, no revision and no
     ``If-Match`` (the last choice wins)."""
@@ -140,7 +143,7 @@ class TokenCreate(BaseModel):
     email: str | None = Field(default=None, description="Admin only: mint for another user")
 
 
-@router.post("/tokens", status_code=201)
+@router.post("/tokens", status_code=201, **op("create_token", "Create an API token", "Sign in", m.NewToken, ok=(201,)))
 def create_token(req: TokenCreate, principal: Principal = Depends(current_principal), session: Session = DbSession) -> dict[str, Any]:
     user = principal.user
     if req.email and req.email.strip().lower() != user.email:
@@ -158,7 +161,7 @@ def create_token(req: TokenCreate, principal: Principal = Depends(current_princi
     return {"token": plaintext, **_token_out(row)}
 
 
-@router.get("/tokens")
+@router.get("/tokens", **op("list_tokens", "List API tokens", "Sign in", list[m.TokenOut]))
 def list_tokens(all: bool = False, principal: Principal = Depends(current_principal), session: Session = DbSession) -> list[dict[str, Any]]:
     stmt = select(ApiToken).order_by(ApiToken.id)
     if all:
@@ -169,8 +172,8 @@ def list_tokens(all: bool = False, principal: Principal = Depends(current_princi
     return [_token_out(t) for t in session.scalars(stmt)]
 
 
-@router.delete("/tokens/{token_id}", status_code=204)
-def revoke_token(token_id: int, principal: Principal = Depends(current_principal), session: Session = DbSession) -> None:
+@router.delete("/tokens/{token_id}", status_code=204, **op("revoke_token", "Revoke an API token", "Sign in"))
+def revoke_token(token_id: RowId, principal: Principal = Depends(current_principal), session: Session = DbSession) -> None:
     row = session.get(ApiToken, token_id)
     if row is None or (row.user_id != principal.user.id and not principal.has(Role.admin)):
         raise HTTPException(404, "unknown token")
@@ -197,12 +200,12 @@ class UserPatch(BaseModel):
     display_name: str | None = None
 
 
-@router.get("/users", dependencies=[Depends(require(Role.admin))])
+@router.get("/users", dependencies=[Depends(require(Role.admin))], **op("list_users", "List users (admin)", "Sign in", list[m.UserOut]))
 def list_users(session: Session = DbSession) -> list[dict[str, Any]]:
     return [_user_out(u) for u in session.scalars(select(User).order_by(User.id))]
 
 
-@router.post("/users", status_code=201)
+@router.post("/users", status_code=201, **op("create_user", "Create a user (admin)", "Sign in", m.UserOut, ok=(201,), errors=(409,)))
 def create_user(req: UserCreate, principal: Principal = Depends(require(Role.admin)), session: Session = DbSession) -> dict[str, Any]:
     try:
         user = auth.create_user(session, str(req.email), role=req.role, password=req.password, display_name=req.display_name)
@@ -212,8 +215,8 @@ def create_user(req: UserCreate, principal: Principal = Depends(require(Role.adm
     return _user_out(user)
 
 
-@router.patch("/users/{user_id}")
-def patch_user(user_id: int, req: UserPatch, principal: Principal = Depends(require(Role.admin)), session: Session = DbSession) -> dict[str, Any]:
+@router.patch("/users/{user_id}", **op("update_user", "Change a user's role, name, password or access (admin)", "Sign in", m.UserOut))
+def patch_user(user_id: RowId, req: UserPatch, principal: Principal = Depends(require(Role.admin)), session: Session = DbSession) -> dict[str, Any]:
     user = session.get(User, user_id)
     if user is None:
         raise HTTPException(404, "unknown user")

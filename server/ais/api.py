@@ -18,17 +18,21 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from ais import __version__, api_auth, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, profiles, varsearch
+from ais import __version__
+from ais import apimodels as m
+from ais import api_auth, api_consolidate, api_profiles, api_revert, api_tags, api_write, audit, impact, keycheck, nodemap, nodesearch, oidc, openapi, profiles, varsearch
+from ais.apimodels import MAX_ID, RowId
 from ais.auth import Principal, require
 from ais.db import DbSession, init_db
-from ais.importer import ImportError_, import_tree_report, live_node_by_path
+from ais.importer import ImportError_, import_tree_report
 from ais.locking import check_precondition, etag
 from ais.models import AuditKey, AuditLog, Node, NodeKind, Revision, Role, VariableDefinition
+from ais.openapi import op
 from ais.render import MOCK_HOSTNAME, render_templates
 from ais.resolver import GROUP_SEP, build_export, current_revision, host_path, key_error_message, load_chain, load_snapshot, resolve
 from ais import snapshots
@@ -47,7 +51,8 @@ async def _lifespan(_app: FastAPI):
         snapshots.worker.stop()
 
 
-app = FastAPI(title="Ansible Inventory System", version=__version__, lifespan=_lifespan)
+app = FastAPI(title="Ansible Inventory System", version=__version__, lifespan=_lifespan, docs_url=None)  # /docs: swagger_ui
+openapi.install(app)
 if oidc.configured():  # the OIDC login flow keeps its state in a signed cookie
     from starlette.middleware.sessions import SessionMiddleware
 
@@ -66,23 +71,29 @@ editor = Depends(require(Role.editor))
 
 
 class RenderRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"host": "web01"}, {"path": "all.commercial.prod.dc1.web", "overrides": {"timezone": "UTC"}}]})
+
     host: str | None = None
     path: str | None = Field(default=None, description="Mock host position, e.g. all.commercial.prod.dc1.web")
     overrides: dict[str, Any] | None = None
     facts: dict[str, Any] | None = Field(default=None, description="Mock facts (keys with or without the ansible_ prefix)")
-    revision: int | None = None
+    revision: RowId | None = None
     group_separator: str = GROUP_SEP
     template: bool = Field(default=True, description="Also evaluate Jinja (rendered + errors)")
     mock_hostname: str = MOCK_HOSTNAME
 
 
 class ImportRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"tree": {"all": {"children": {"commercial": {"vars": {"timezone": "UTC", "ntp_servers": ["192.0.2.1"]}}}}}, "dry_run": True}]}
+    )
+
     tree: dict[str, Any]
     message: str | None = None
     dry_run: bool = Field(default=False, description="Run the import and roll it back: report what it would change (counts and `impact`), write nothing")
 
 
-@app.get("/healthz")
+@app.get("/healthz", **op("get_health", "Is the server up (no token needed)", "System", m.Health))
 def healthz() -> dict[str, Any]:
     # ``oidc`` tells the login page whether to offer single sign-on.
     return {"status": "ok", "version": __version__, "oidc": oidc.configured()}
@@ -91,7 +102,7 @@ def healthz() -> dict[str, Any]:
 # --------------------------------------------------------------------- export
 
 
-def _check_revision(session: Session, revision: int | None) -> None:
+def _check_revision(session: Session, revision: RowId | None) -> None:
     if revision is not None and session.get(Revision, revision) is None:
         raise HTTPException(404, f"revision {revision} does not exist")
 
@@ -102,10 +113,10 @@ def export_etag(revision: int, subtree: str | None, sep: str, emit_tags: bool) -
     return f'"{revision}.{params}"'
 
 
-@app.get("/api/v1/export")
+@app.get("/api/v1/export", **op("export_inventory", "The whole inventory, as the Ansible plugin reads it", "Render and export", m.Export))
 def export(
     request: Request,
-    revision: int | None = None,
+    revision: RowId | None = None,
     subtree: str | None = None,
     group_separator: str = Query(GROUP_SEP, max_length=4),
     emit_tags: bool = True,
@@ -129,10 +140,10 @@ def export(
     return Response(json.dumps(data, separators=(",", ":")), media_type="application/json", headers={"ETag": tag})
 
 
-@app.get("/api/v1/tree")
+@app.get("/api/v1/tree", **op("export_tree", "The tree in the import format, for backups and clones", "Render and export", m.Vars))
 def tree(
     request: Request,
-    revision: int | None = None,
+    revision: RowId | None = None,
     subtree: str | None = None,
     as_path: str | None = Query(None, alias="as", description="Re-root the subtree at this path (a clone), e.g. all.commercial.prod.dc9"),
     ancestor_vars: bool = Query(False, description="Also export the ancestors' own variables (a self-contained subtree)"),
@@ -166,7 +177,7 @@ def tree(
 # --------------------------------------------------------------------- render
 
 
-@app.post("/api/v1/render")
+@app.post("/api/v1/render", **op("render", "What one host gets, and where each value comes from", "Render and export", m.Rendered))
 def render(req: RenderRequest, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     if not (req.host or req.path):
         raise HTTPException(422, "host or path is required")
@@ -187,10 +198,10 @@ def render(req: RenderRequest, principal: Principal = viewer, session: Session =
 # ---------------------------------------------------------------------- reads
 
 
-@app.get("/api/v1/nodes")
+@app.get("/api/v1/nodes", **op("list_nodes", "Find nodes, or list them all", "Nodes", list[m.NodeOut]))
 def nodes(
     subtree: str | None = None,
-    revision: int | None = None,
+    revision: RowId | None = None,
     q: str | None = Query(None, max_length=1500, description="Lookup: name or path, ignoring case; exact name, then name prefix, path prefix, name substring, path substring. Bounded by `limit`."),
     kind: list[NodeKind] | None = Query(None, description="Lookup: only these kinds (repeat the parameter for several)"),
     limit: int | None = Query(None, ge=1, le=nodesearch.MAX_LIMIT, description=f"Lookup: at most this many nodes (default {nodesearch.DEFAULT_LIMIT})"),
@@ -214,11 +225,11 @@ def nodes(
     return [api_write.node_out(n) for n in rows]
 
 
-@app.get("/api/v1/nodes/{ref}")
-def node(ref: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
+@app.get("/api/v1/nodes/{ref}", **op("get_node", "Get a node with its own variables", "Nodes", m.NodeDetail))
+def node(ref: api_write.NodeRef, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """One node with its live variables, by id (any row, deleted included) or by
     path (``all.commercial.prod``, live rows only)."""
-    n = session.get(Node, int(ref)) if ref.isdigit() else live_node_by_path(session, ref)
+    n = api_write.find_node(session, ref)
     if n is None:
         raise HTTPException(404, f"node {ref!r} does not exist")
     out = api_write.node_out(n, api_write.live_vars(session, n.id))
@@ -226,16 +237,16 @@ def node(ref: str, principal: Principal = viewer, session: Session = DbSession) 
     return out
 
 
-@app.get("/api/v1/nodes/{node_id}/children")
-def children(node_id: int, principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
-    api_write.get_live_node(session, node_id)
-    rows = session.scalars(select(Node).where(Node.parent_id == node_id, Node.deleted_rev.is_(None)).order_by(Node.name))
+@app.get("/api/v1/nodes/{ref}/children", **op("list_children", "List a node's direct children", "Nodes", list[m.NodeOut]))
+def children(ref: api_write.NodeRef, principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
+    parent = api_write.get_live_node(session, ref)
+    rows = session.scalars(select(Node).where(Node.parent_id == parent.id, Node.deleted_rev.is_(None)).order_by(Node.name))
     return [api_write.node_out(n) for n in rows]
 
 
-@app.get("/api/v1/nodes/{ref}/map")
+@app.get("/api/v1/nodes/{ref}/map", **op("get_node_map", "A node and a page of its children, with counts", "Nodes", m.NodeMap))
 def node_map(
-    ref: str,
+    ref: api_write.NodeRef,
     offset: int = Query(0, ge=0, description="Skip this many children (groups first, then hosts, each by name)"),
     limit: int = Query(nodemap.DEFAULT_LIMIT, ge=1, le=nodemap.MAX_LIMIT, description="At most this many children"),
     principal: Principal = viewer,
@@ -244,9 +255,7 @@ def node_map(
     """A live node (id or path) and one page of its children, each with ``counts``: direct
     ``children``, ``groups`` and ``hosts`` anywhere below, ``vars`` and ``profiles`` set on the
     node itself. ``node.counts.children`` is the number of children over all pages."""
-    n = api_write.get_live_node(session, int(ref)) if ref.isdigit() else live_node_by_path(session, ref)
-    if n is None:
-        raise HTTPException(404, f"node {ref!r} does not exist")
+    n = api_write.get_live_node(session, ref)
     counts, page = nodemap.node_map(session, n, offset=offset, limit=limit)
     return {
         "revision": current_revision(session),
@@ -257,21 +266,21 @@ def node_map(
     }
 
 
-@app.get("/api/v1/nodes/{node_id}/vars/{key}")
-def get_var(node_id: int, key: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
-    n = api_write.get_live_node(session, node_id)
+@app.get("/api/v1/nodes/{ref}/vars/{key}", **op("get_node_variable", "Get a variable set on a node itself", "Variables", m.VarOut))
+def get_var(ref: api_write.NodeRef, key: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
+    n = api_write.get_live_node(session, ref)
     values = api_write.live_vars(session, n.id)
     if key not in values:
         raise HTTPException(404, f"{key} is not set on {n.path}")
     return {"node_id": n.id, "key": key, "value": values[key]}
 
 
-@app.get("/api/v1/variables")
+@app.get("/api/v1/variables", **op("list_definitions", "List variable definitions", "Variables", list[m.DefinitionOut]))
 def variables(principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     return [api_write.definition_out(d) for d in session.scalars(select(VariableDefinition).order_by(VariableDefinition.name))]
 
 
-@app.get("/api/v1/variables/{name}")
+@app.get("/api/v1/variables/{name}", **op("get_definition", "Get a variable's definition", "Variables", m.DefinitionOut))
 def variable(name: str, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     d = session.get(VariableDefinition, name)
     if d is None:
@@ -292,14 +301,14 @@ def _search_args(
     key: str = Query(..., min_length=1, max_length=255, description="The variable name"),
     value: str | None = Query(None, description=_VALUE_HELP),
     subtree: str | None = Query(None, description="Only this node and what is below it (plus, on /vars, the ancestors that set the key)"),
-    revision: int | None = Query(None, description="As of this revision (default: current)"),
+    revision: RowId | None = Query(None, description="As of this revision (default: current)"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ) -> dict[str, Any]:
     return {"key": key, "wanted": varsearch.parse_value(value), "subtree": subtree or None, "revision": revision, "limit": limit, "offset": offset}
 
 
-@app.get("/api/v1/vars")
+@app.get("/api/v1/vars", **op("find_where_set", "Which nodes set a variable", "Search", m.WhereSet))
 def vars_where_set(args: dict[str, Any] = Depends(_search_args), principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Where is a key set? The nodes that set it in their own variables, by path, with their
     values (and, for a fold strategy, the cumulative value each emits). ``ais.varsearch``."""
@@ -310,7 +319,7 @@ def vars_where_set(args: dict[str, Any] = Depends(_search_args), principal: Prin
         raise HTTPException(404, key_error_message(exc)) from exc
 
 
-@app.get("/api/v1/vars/hosts")
+@app.get("/api/v1/vars/hosts", **op("find_host_values", "Which hosts get which value of a variable", "Search", m.HostValues))
 def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Which hosts have this value? Every host's resolved value of the key (as a playbook sees
     it), with the node it comes from, paged by path; counts and the value distribution cover
@@ -322,7 +331,7 @@ def vars_hosts(args: dict[str, Any] = Depends(_search_args), principal: Principa
         raise HTTPException(404, key_error_message(exc)) from exc
 
 
-@app.get("/api/v1/vars/keys")
+@app.get("/api/v1/vars/keys", **op("list_variable_names", "Variable names in use", "Search", m.KeysInUse))
 def vars_keys(
     limit: int = Query(5000, ge=1, le=5000), principal: Principal = viewer, session: Session = DbSession
 ) -> dict[str, Any]:
@@ -331,7 +340,7 @@ def vars_keys(
     return varsearch.keys_in_use(session, limit)
 
 
-@app.get("/api/v1/vars/values")
+@app.get("/api/v1/vars/values", **op("list_variable_values", "Values in use for a variable", "Search", m.ValuesInUse))
 def vars_values(
     key: str = Query(..., min_length=1, max_length=255, description="The variable name"),
     limit: int = Query(50, ge=1, le=500),
@@ -343,7 +352,7 @@ def vars_values(
     return varsearch.values_in_use(session, key, limit)
 
 
-@app.get("/api/v1/vars/lint")
+@app.get("/api/v1/vars/lint", **op("lint_variables", "Variable names that look like typos", "Search", m.Lint))
 def vars_lint(principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Undeclared keys in the tree that look like typos of a declared key or of a widely used
     one (the rule behind the write warnings, ``ais.keycheck``): each with its suggestion, how
@@ -356,10 +365,10 @@ def revision_out(r: Revision) -> dict[str, Any]:
     return {"id": r.id, "actor": r.actor, "source": r.source, "ts": r.ts, "message": r.message, "change": r.change}
 
 
-@app.get("/api/v1/revisions")
+@app.get("/api/v1/revisions", **op("list_revisions", "List revisions, newest first", "History", list[m.RevisionOut]))
 def revisions(
     limit: int = Query(50, ge=1, le=1000),
-    before: int | None = None,
+    before: RowId | None = None,
     change: str | None = Query(None, max_length=64, description="Only the revisions of this change id (X-AIS-Change)"),
     principal: Principal = viewer,
     session: Session = DbSession,
@@ -375,19 +384,19 @@ def revisions(
 # ---------------------------------------------------------------------- audit
 
 
-@app.get("/api/v1/audit")
+@app.get("/api/v1/audit", **op("list_audit", "Who changed what (editor)", "History", list[m.AuditOut]))
 def audit_log(
     actor: str | None = None,
     action: str | None = Query(None, description="Exact action, or a prefix ending in '.' such as 'node.'"),
     target_type: str | None = None,
     target_id: str | None = None,
-    revision: int | None = None,
+    revision: RowId | None = None,
     request_id: str | None = None,
     change: str | None = Query(None, max_length=64, description="Only the rows of this change id (X-AIS-Change)"),
     since: dt.datetime | None = None,
     until: dt.datetime | None = None,
     limit: int = Query(50, ge=1, le=1000),
-    before: int | None = Query(None, description="Only rows with an id below this (paging, newest first)"),
+    before: RowId | None = Query(None, description="Only rows with an id below this (paging, newest first)"),
     node: str | None = Query(None, description="A node by id or live path: its rows and its variables' rows under every id it had (moves change ids)"),
     key: str | None = Query(None, description="A variable's rows (set, unset, its definition, profile changes that touched it) anywhere; with node, only on that node"),
     subtree: str | None = Query(None, description="Only rows whose recorded path (after, else before) is this path or below it: the path when the row was written"),
@@ -406,7 +415,7 @@ def audit_log(
         recorded = func.coalesce(AuditLog.after["path"].as_string(), AuditLog.before["path"].as_string())
         stmt = stmt.where(or_(recorded == subtree, recorded.startswith(subtree + ".", autoescape=True)))
     if node is not None:
-        n = session.get(Node, int(node)) if node.isdigit() else live_node_by_path(session, node)
+        n = api_write.find_node(session, node)
         if n is None:
             raise HTTPException(404, f"node {node!r} does not exist")
         ids = audit.node_lineage(session, n.id)
@@ -447,7 +456,7 @@ def audit_log(
 # ------------------------------------------------------------------ snapshots
 
 
-@app.get("/api/v1/hosts/{name}/snapshots")
+@app.get("/api/v1/hosts/{name}/snapshots", **op("list_host_snapshots", "Revisions at which a host's variables changed", "History", list[m.SnapshotRow]))
 def host_snapshots(name: str, principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     rows = list_snapshots(session, name)
     if not rows and host_path(session, name, current_revision(session)) is None:
@@ -455,8 +464,8 @@ def host_snapshots(name: str, principal: Principal = viewer, session: Session = 
     return rows
 
 
-@app.get("/api/v1/hosts/{name}/snapshots/{revision}")
-def host_snapshot(name: str, revision: int, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
+@app.get("/api/v1/hosts/{name}/snapshots/{revision}", **op("get_host_snapshot", "A host's variables at a revision", "History", m.SnapshotOut))
+def host_snapshot(name: str, revision: RowId, principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     view = get_snapshot(session, name, revision)
     if view is None:
         raise HTTPException(404, f"host {name!r} does not exist at revision {revision}")
@@ -472,18 +481,18 @@ def host_snapshot(name: str, revision: int, principal: Principal = viewer, sessi
     }
 
 
-@app.get("/api/v1/snapshots/status")
+@app.get("/api/v1/snapshots/status", **op("get_snapshot_status", "How far the background snapshots have got", "History", m.SnapshotStatus))
 def snapshot_status(principal: Principal = viewer, session: Session = DbSession) -> dict[str, Any]:
     """Where the background pass stands: newest revision, newest passed revision, the last
     pass's numbers and how many rows are stored."""
     return {**snapshots.status(session), "worker": snapshots.worker.running}
 
 
-@app.get("/api/v1/diff")
+@app.get("/api/v1/diff", **op("diff_host", "What changed for a host between two revisions", "History", m.HostDiff))
 def diff_(
     host: str,
-    from_: int = Query(alias="from"),
-    to: int = Query(),
+    from_: int = Query(alias="from", le=MAX_ID),
+    to: int = Query(le=MAX_ID),
     principal: Principal = viewer,
     session: Session = DbSession,
 ) -> dict[str, Any]:
@@ -496,7 +505,7 @@ def diff_(
 # --------------------------------------------------------------------- import
 
 
-@app.post("/api/v1/import")
+@app.post("/api/v1/import", **op("import_tree", "Import a tree: add nodes and set many variables at once", "Import and tidy up", m.ImportResult, ok=(200, 201)))
 def import_(
     req: ImportRequest,
     response: Response,
@@ -559,6 +568,11 @@ def web_dir() -> pathlib.Path:
 
 
 _NO_UI = "the web UI is not built: run `npm ci && npm run build` in web/ (writes server/ais/static) or set AIS_WEB_DIR"
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_ui() -> HTMLResponse:
+    return HTMLResponse(openapi.swagger_page(app.title, ui_assets()), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/", include_in_schema=False)

@@ -1,4 +1,4 @@
-"""Profile routes (``/api/v1/profiles``, ``/api/v1/nodes/{id}/profiles``), issue #22.
+"""Profile routes (``/api/v1/profiles``, ``/api/v1/nodes/{ref}/profiles``), issue #22.
 
 A profile is a named bundle of variables attached to any number of non-host nodes; its
 values apply at each node as a level between the node's parent and the node (``ais.profiles``).
@@ -13,8 +13,8 @@ with ``impact``, an ``X-AIS-Change`` change id, one audit row, revertible (``ais
 * ``DELETE /profiles/{name}``: refused while attached (409 with the nodes) unless
   ``detach=true``, which detaches it everywhere in the same revision (``profile.delete``,
   whose ``before`` records every node's list).
-* ``PUT /nodes/{id}/profiles``: a node's ordered list (first = lowest precedence);
-  ``PUT``/``DELETE /nodes/{id}/profiles/{name}`` attach (appended, or at ``position``) and
+* ``PUT /nodes/{ref}/profiles``: a node's ordered list (first = lowest precedence);
+  ``PUT``/``DELETE /nodes/{ref}/profiles/{name}`` attach (appended, or at ``position``) and
   detach. ``profile.attach`` / ``profile.detach`` / ``node.profiles`` rows with the list before
   and after.
 
@@ -31,16 +31,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ais import apimodels as m
 from ais import profiles
-from ais.api_write import DRY_RUN, _audit, answer, begin, get_live_node, review_keys, unchanged
+from ais.apimodels import RowId
+from ais.api_write import DRY_RUN, NodeRef, _audit, answer, begin, get_live_node, review_keys, unchanged
 from ais.auth import Principal, require
 from ais.db import DbSession
 from ais.locking import IfMatch
 from ais.models import Node, NodeKind, Profile, ProfileAttachment, ProfileVariable, Revision, Role
+from ais.openapi import op
 from ais.profiles import ProfileError
 from ais.resolver import current_revision
 
-router = APIRouter(prefix="/api/v1", tags=["profiles"])
+router = APIRouter(prefix="/api/v1")
 viewer = Depends(require(Role.viewer))
 editor = Depends(require(Role.editor))
 
@@ -65,7 +68,7 @@ def _get(session: Session, name: str, rev: int | None = None) -> dict[str, Any]:
 # ----------------------------------------------------------------------- reads
 
 
-@router.get("/profiles")
+@router.get("/profiles", **op("list_profiles", "List profiles", "Profiles", list[m.ProfileSummary]))
 def list_profiles(principal: Principal = viewer, session: Session = DbSession) -> list[dict[str, Any]]:
     """Every live profile: name, description, its keys and how many nodes it is attached to."""
     keys: dict[str, list[str]] = {}
@@ -85,10 +88,10 @@ def list_profiles(principal: Principal = viewer, session: Session = DbSession) -
     ]
 
 
-@router.get("/profiles/{name}")
+@router.get("/profiles/{name}", **op("get_profile", "Get a profile and where it is attached", "Profiles", m.ProfileOut))
 def get_profile(
     name: str,
-    revision: int | None = Query(None, description="As of this revision (default: current)"),
+    revision: RowId | None = Query(None, description="As of this revision (default: current)"),
     principal: Principal = viewer,
     session: Session = DbSession,
 ) -> dict[str, Any]:
@@ -108,7 +111,7 @@ class ProfilePut(BaseModel):
     """Declarative: ``description`` and ``vars`` (the complete set) replace what is there
     when given and are kept when omitted."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"description": "GPU hosts", "vars": {"gpu_driver": "570.86"}}]})
 
     description: str | None = None
     vars: dict[str, Any] | None = Field(default=None, description="The profile's complete variables; omit to keep them")
@@ -131,7 +134,7 @@ def _write_profile(
     return answer(session, response, rev, preview, {"profile": out, **keys})
 
 
-@router.put("/profiles/{name}")
+@router.put("/profiles/{name}", **op("set_profile", "Create or change a profile", "Profiles", m.ProfileWritten))
 def put_profile(
     name: str,
     req: ProfilePut,
@@ -154,13 +157,13 @@ def put_profile(
 
 
 class ProfileVarPut(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"value": "570.90"}]})
 
     value: Any
     message: str | None = None
 
 
-@router.put("/profiles/{name}/vars/{key}")
+@router.put("/profiles/{name}/vars/{key}", **op("set_profile_variable", "Set a variable in a profile", "Profiles", m.ProfileWritten))
 def put_profile_var(
     name: str,
     key: str,
@@ -180,7 +183,7 @@ def put_profile_var(
     return _write_profile(session, response, principal, if_match, dry_run, name, wanted, req.message or f"set {key} in profile {name}")
 
 
-@router.delete("/profiles/{name}/vars/{key}")
+@router.delete("/profiles/{name}/vars/{key}", **op("unset_profile_variable", "Remove a variable from a profile", "Profiles", m.ProfileWritten))
 def delete_profile_var(
     name: str,
     key: str,
@@ -197,7 +200,7 @@ def delete_profile_var(
     return _write_profile(session, response, principal, if_match, dry_run, name, wanted, f"unset {key} in profile {name}")
 
 
-@router.delete("/profiles/{name}")
+@router.delete("/profiles/{name}", **op("delete_profile", "Delete a profile", "Profiles", m.ProfileDeleted))
 def delete_profile(
     name: str,
     response: Response,
@@ -221,23 +224,23 @@ def delete_profile(
 
 
 class NodeProfilesPut(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"profiles": ["web-baseline"]}]})
 
     profiles: list[str] = Field(description="The node's profiles in application order (first = lowest precedence; the node's own values beat all)")
     message: str | None = None
 
 
 class AttachPut(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"position": 0}]})
 
     position: int | None = Field(default=None, ge=0, description="Place in the node's list (0 = lowest precedence); default: last, or where it is")
     message: str | None = None
 
 
 def _write_list(
-    session: Session, response: Response, principal: Principal, if_match: str | None, dry_run: bool, node_id: int, wanted: list[str] | None, compute, message: str
+    session: Session, response: Response, principal: Principal, if_match: str | None, dry_run: bool, ref: str, wanted: list[str] | None, compute, message: str
 ) -> dict[str, Any]:
-    node = get_live_node(session, node_id)
+    node = get_live_node(session, ref)
     if node.kind is NodeKind.host:  # before the no-op check: a host's (empty) list is not a list to set
         raise HTTPException(422, f"{node.path} is a host: profiles attach to groups (any non-host node); set host values on the host")
     current = profiles.node_list(session, node.id)
@@ -245,7 +248,7 @@ def _write_list(
     if target == current:
         return unchanged(response, session, dry_run, {"node_id": node.id, "path": node.path, "profiles": current})
     rev, preview = begin(session, if_match, dry_run, actor=principal.actor, message=message)
-    node = get_live_node(session, node_id)
+    node = get_live_node(session, ref)
     try:
         before, after = profiles.set_node_profiles(session, rev, node, target)
     except ProfileError as exc:
@@ -255,9 +258,9 @@ def _write_list(
     return answer(session, response, rev, preview, {"node_id": node.id, "path": node.path, "profiles": after})
 
 
-@router.put("/nodes/{node_id}/profiles")
+@router.put("/nodes/{ref}/profiles", **op("set_node_profiles", "Set a group's profiles and their order", "Profiles", m.NodeProfilesWritten))
 def put_node_profiles(
-    node_id: int,
+    ref: NodeRef,
     req: NodeProfilesPut,
     response: Response,
     dry_run: bool = Query(False, description=DRY_RUN),
@@ -266,12 +269,12 @@ def put_node_profiles(
     session: Session = DbSession,
 ) -> dict[str, Any]:
     """Set the node's profile list exactly (attach, detach and reorder in one write)."""
-    return _write_list(session, response, principal, if_match, dry_run, node_id, list(req.profiles), None, req.message or f"profiles of node {node_id}")
+    return _write_list(session, response, principal, if_match, dry_run, ref, list(req.profiles), None, req.message or f"profiles of node {ref}")
 
 
-@router.put("/nodes/{node_id}/profiles/{name}")
+@router.put("/nodes/{ref}/profiles/{name}", **op("attach_profile", "Attach a profile to a group", "Profiles", m.NodeProfilesWritten))
 def attach_profile(
-    node_id: int,
+    ref: NodeRef,
     name: str,
     req: AttachPut,
     response: Response,
@@ -291,12 +294,12 @@ def attach_profile(
         at = len(rest) if req.position is None else min(req.position, len(rest))
         return rest[:at] + [name] + rest[at:]
 
-    return _write_list(session, response, principal, if_match, dry_run, node_id, None, compute, req.message or f"attach profile {name} to node {node_id}")
+    return _write_list(session, response, principal, if_match, dry_run, ref, None, compute, req.message or f"attach profile {name} to node {ref}")
 
 
-@router.delete("/nodes/{node_id}/profiles/{name}")
+@router.delete("/nodes/{ref}/profiles/{name}", **op("detach_profile", "Detach a profile from a group", "Profiles", m.NodeProfilesWritten))
 def detach_profile(
-    node_id: int,
+    ref: NodeRef,
     name: str,
     response: Response,
     dry_run: bool = Query(False, description=DRY_RUN),
@@ -304,7 +307,7 @@ def detach_profile(
     principal: Principal = editor,
     session: Session = DbSession,
 ) -> dict[str, Any]:
-    node = get_live_node(session, node_id)
+    node = get_live_node(session, ref)
     if name not in profiles.node_list(session, node.id):
         raise HTTPException(404, f"profile {name!r} is not attached to {node.path}")
-    return _write_list(session, response, principal, if_match, dry_run, node_id, None, lambda cur: [n for n in cur if n != name], f"detach profile {name} from node {node_id}")
+    return _write_list(session, response, principal, if_match, dry_run, ref, None, lambda cur: [n for n in cur if n != name], f"detach profile {name} from node {ref}")

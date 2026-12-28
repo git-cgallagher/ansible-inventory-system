@@ -117,9 +117,18 @@ the first time at a revision), subtree export 0.10 s, render 0.01 s, `ansible-in
 - **Every write needs `If-Match: "<revision>"`** (`ais.locking.begin_write`: lock → compare
   with `current_revision` → new `Revision`). 428 without, 409 when stale. Never add a write
   route that skips it.
+- **Every route describes itself with `ais.openapi.op`** (id, summary, section, a model from
+  `ais.apimodels`), and the description never touches the answer: models are documentation only, so
+  a big export is not validated on its way out. `tests/conftest.py`'s `AuthClient` checks every
+  answer of every test against `/openapi.json`, unknown fields and undocumented statuses included:
+  a new field goes into its model. Errors common to a kind of route, `X-AIS-Change` and `ETag` are
+  added by `openapi.build`, not per route.
+- **A node in a URL is a `NodeRef`** (`{ref}`: path or id, `api_write.get_live_node`/`find_node`), never
+  an `int`. Any other id or revision a client sends is a `RowId` (or `le=MAX_ID` where the parameter
+  has a non-union `Query()` default, which drops `RowId`'s limit): beyond 64 bits SQLite's driver raises.
 - **Every `/api/v1` route needs a principal** (`Depends(require(Role.x))`); reads = viewer,
   writes = editor, users = admin, **audit = editor** (viewers must not see who changed what, or
-  the failed-login e-mails). `/healthz` is the only open route. There is deliberately no
+  the failed-login e-mails). `/healthz` is the only open route with data (`/docs`, `/openapi.json` and the UI's files hold none). There is deliberately no
   "auth off" switch.
 - **The render never reaches the server** (`ais.render._guard`). It runs for any viewer, on
   values a viewer sends, so its Templar runs no lookups, refuses `SERVER_FILTERS`/`SERVER_TESTS`
@@ -438,6 +447,11 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
 `path_ltree`; the drift test skips them by name), `0009` = profiles, `0010` = `user_account.look`). On SQLite
   `init_db` migrates with `PRAGMA foreign_keys=OFF` and runs `PRAGMA foreign_key_check` before
   turning them back on. `server/alembic.ini` is for hand use only.
+- `server/ais/openapi.py` — `op` (a route's description), `build` (the document), `swagger_page`
+  (`/docs`; `sessionStorage['ais.session']` pre-authorizes it, nothing is stored). `server/ais/apimodels.py`
+  — the answer models, `RowId`, `MAX_ID`. Swagger's files are copied into the assets by
+  `web/vite.config.ts` (`swagger-ui-dist`, version in the name). Tests: `tests/test_openapi.py`,
+  `web/e2e/api-docs.spec.ts`.
 - `server/ais/audit.py` — `RequestIdMiddleware` (`X-Request-ID` in/out, `X-AIS-Source` →
   `source`, both as context variables), `record(session, …)`, `audit_out`, `as_utc` (query
   datetimes: naive = UTC, so `since`/`until` work on SQLite's naive strings and PostgreSQL's
@@ -743,8 +757,8 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
 - The Playwright smoke serves on **:8799** (not 8000, which compose and the CI plugin smoke use).
   It asserts exact revisions (1 → 4) and audit counts, so it needs a **fresh database** per run
   (serve.sh makes one; an `E2E_BASE_URL` server must be freshly seeded) and runs with no retries.
-- **Node lookups by path need the `GET /nodes/{ref}` route declared with `ref: str`**: FastAPI
-  would 422 `all.commercial` against an `int` path parameter. Digits = id, anything else = path.
+- **Node routes declare `ref: NodeRef`, a string**: FastAPI would 422 `all.commercial` against an
+  `int` path parameter. Digits = id, anything else = path.
 
 - **`node_variable.value` is `JSON`, not `JSONB`, on PostgreSQL**, and `json = json` has no
   operator there: a SQL `NodeVariable.value == x` passes on SQLite and fails on PostgreSQL. The
@@ -847,8 +861,7 @@ The venv is Python 3.14 + ansible-core 2.21.5 (no system ansible on this Mac). C
 - Found by the end-to-end suite, not fixed: an unknown key in an import (`var:` for `vars:`) is
   ignored without a word; `ansible_group_priority` on a group shows in the render although Ansible
   consumes it; a value of the form `{"__ansible_vault": …}` or `{"__ansible_unsafe": …}` is decoded by
-  Ansible from `plugin.py` but stays a mapping from the `db` plugin; an id or revision beyond 64 bits
-  in a URL is a 500.
+  Ansible from `plugin.py` but stays a mapping from the `db` plugin.
 - Phase 1/2 leftovers: OIDC is a stub that has never run against a real provider (set the
   four `AIS_OIDC_*`/`AIS_SECRET_KEY` vars and test before relying on it); the login limiter is per process (a
   multi-worker deployment multiplies the limits); `token.rejected` rows are not rate limited, so
